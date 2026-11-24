@@ -82,6 +82,7 @@ export default {
     noIcons: 'アイコンが見つかりません'
   },
   fileBrowser: {
+    editPath: 'ディレクトリのパスを編集',
     explorer: 'エクスプローラー',
     upload: '選択したディレクトリにアップロード',
     newFolder: '選択したディレクトリに新しいフォルダ',

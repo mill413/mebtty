@@ -82,6 +82,7 @@ export default {
     noIcons: '没有找到图标'
   },
   fileBrowser: {
+    editPath: '编辑目录路径',
     explorer: '资源管理器',
     upload: '上传到所选目录',
     newFolder: '在所选目录中新建文件夹',

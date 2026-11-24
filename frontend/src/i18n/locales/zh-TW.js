@@ -82,6 +82,7 @@ export default {
     noIcons: '找不到圖示'
   },
   fileBrowser: {
+    editPath: '編輯目錄路徑',
     explorer: '檔案總管',
     upload: '上傳到所選目錄',
     newFolder: '在所選目錄中新建資料夾',

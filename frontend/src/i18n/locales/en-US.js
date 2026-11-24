@@ -82,6 +82,7 @@ export default {
     noIcons: 'No icons found'
   },
   fileBrowser: {
+    editPath: 'Edit directory path',
     explorer: 'EXPLORER',
     upload: 'Upload to selected directory',
     newFolder: 'New folder in selected directory',

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { getCatppuccinFileIcon, getCatppuccinFolderIcon } from 'vscode-icon-resolver'
 import { useI18n } from 'vue-i18n'
 
@@ -48,6 +48,8 @@ function stopResize() {
 
 // --- State ---
 const currentPath = ref('')           // current working directory (relative to browse root)
+const editingPath = ref(false)
+const pathInput = ref(null)
 const absoluteRoot = ref('')           // absolute path of browse root
 const tree = reactive([])              // items at current level
 const expandedPaths = reactive(new Set())
@@ -189,6 +191,23 @@ const breadcrumbSegments = computed(() => {
   }
   return segments
 })
+
+async function editPath() {
+  if (!activeProvider.value) return
+  editingPath.value = true
+  await nextTick()
+  pathInput.value?.focus()
+  pathInput.value?.select()
+}
+
+function submitPath(event) {
+  if (event.isComposing) return
+  const path = event.target.value
+  editingPath.value = false
+  if (!path || path === currentPath.value) return
+  const base = currentPath.value.replace(/\/$/, '')
+  loadDirectory(path.startsWith('/') ? path : `${base}/${path}`)
+}
 
 // Determine target directory for upload/new-folder
 const activeDir = computed(() => {
@@ -622,21 +641,46 @@ function getIndentStyle(depth) {
     </div>
 
     <!-- Breadcrumb navigation -->
-    <div class="fb-breadcrumb">
-      <span class="fb-bc-home" @click="loadDirectory('/')" title="/">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="fb-bc-icon">
-          <path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
-          <polyline points="9 22 9 12 15 12 15 22"/>
-        </svg>
-      </span>
-      <span class="fb-bc-sep">/</span>
-      <template v-for="(seg, i) in breadcrumbSegments" :key="seg.path + '-' + i">
-        <span
-          class="fb-bc-segment"
-          :class="{ active: seg.path === currentPath }"
-          @click="loadDirectory(seg.path)"
-        >{{ seg.label }}</span>
-        <span v-if="i < breadcrumbSegments.length - 1" class="fb-bc-sep">/</span>
+    <div class="fb-breadcrumb" @click.self="editPath">
+      <input
+        v-if="editingPath"
+        ref="pathInput"
+        class="fb-path-input"
+        type="text"
+        :value="currentPath || '/'"
+        :aria-label="t('fileBrowser.editPath')"
+        autocomplete="off"
+        spellcheck="false"
+        @keydown.enter.stop="submitPath"
+        @keydown.esc.stop="!$event.isComposing && (editingPath = false)"
+        @blur="editingPath = false"
+      />
+      <template v-else>
+        <div class="fb-bc-trail" @click.self="editPath">
+          <span class="fb-bc-home" @click="loadDirectory('/')" title="/">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="fb-bc-icon">
+              <path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
+              <polyline points="9 22 9 12 15 12 15 22"/>
+            </svg>
+          </span>
+          <span class="fb-bc-sep">/</span>
+          <template v-for="(seg, i) in breadcrumbSegments" :key="seg.path + '-' + i">
+            <span
+              class="fb-bc-segment"
+              :class="{ active: seg.path === currentPath }"
+              @click="loadDirectory(seg.path)"
+            >{{ seg.label }}</span>
+            <span v-if="i < breadcrumbSegments.length - 1" class="fb-bc-sep">/</span>
+          </template>
+        </div>
+        <button
+          type="button"
+          class="fb-edit-path"
+          :aria-label="t('fileBrowser.editPath')"
+          :title="t('fileBrowser.editPath')"
+          :disabled="!activeProvider"
+          @click="editPath"
+        ></button>
       </template>
     </div>
 
@@ -922,12 +966,42 @@ function getIndentStyle(depth) {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   font-family: var(--font-mono);
-  overflow-x: auto;
   white-space: nowrap;
-  cursor: default;
+  cursor: text;
 }
 
-.fb-breadcrumb::-webkit-scrollbar {
+.fb-bc-trail {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.fb-edit-path {
+  flex: 1 0 20px;
+  align-self: stretch;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: text;
+}
+
+.fb-path-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  padding: 0 3px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.fb-bc-trail::-webkit-scrollbar {
   height: 0;
 }
 
