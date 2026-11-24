@@ -76,14 +76,28 @@ class BrowseRootTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(target, nested.resolve())
 
-    async def test_browse_path_treats_slash_as_browse_root(self):
+    async def test_empty_path_opens_browse_root(self):
         db = _FakeDb(None)
 
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {"MEBTTY_BROWSE_ROOT": root}, clear=False):
-                target = await router._validate_browse_path("user-id", "/", db)
+                target = await router._validate_browse_path("user-id", "", db)
 
         self.assertEqual(target, Path(root).resolve())
+
+    async def test_slash_opens_filesystem_root_when_allowed(self):
+        with patch.dict(os.environ, {"MEBTTY_BROWSE_ROOT": "/"}):
+            target = await router._validate_browse_path("user-id", "/", _FakeDb(None))
+
+        self.assertEqual(target, Path("/"))
+
+    async def test_slash_is_denied_when_outside_browse_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.dict(os.environ, {"MEBTTY_BROWSE_ROOT": root}):
+                with self.assertRaises(HTTPException) as raised:
+                    await router._validate_browse_path("user-id", "/", _FakeDb(None))
+
+        self.assertEqual(raised.exception.status_code, 403)
 
     async def test_browse_path_rejects_absolute_path_outside_root(self):
         db = _FakeDb(None)

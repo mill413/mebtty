@@ -147,7 +147,7 @@ async def _get_browse_root(user_id: str, db: AsyncSession) -> pathlib.Path:
 async def _validate_browse_path(user_id: str, path: str, db: AsyncSession) -> pathlib.Path:
     """Resolve browse path and ensure it stays inside the user's browse root."""
     root = await _get_browse_root(user_id, db)
-    if not path or path == "/":
+    if not path:
         target = root
     elif path.startswith('/'):
         target = pathlib.Path(path).resolve()
