@@ -9,12 +9,34 @@ import signal
 import struct
 
 import termios
+from contextlib import suppress
 from typing import AsyncIterator
 
-from app.local_users import LocalUser
+from app.local_users import LocalUser, TerminalFileIdentity
 from app.terminal.runtime import Runtime
 
 logger = logging.getLogger(__name__)
+
+
+async def _wait_for_shell_exec(status_fd: int) -> bytes:
+    loop = asyncio.get_running_loop()
+    result = loop.create_future()
+
+    def on_ready():
+        if result.done():
+            return
+        try:
+            result.set_result(os.read(status_fd, 1))
+        except BlockingIOError:
+            pass
+        except OSError as exc:
+            result.set_exception(exc)
+
+    loop.add_reader(status_fd, on_ready)
+    try:
+        return await asyncio.wait_for(result, timeout=5)
+    finally:
+        loop.remove_reader(status_fd)
 
 
 class HostRuntime(Runtime):
@@ -22,6 +44,7 @@ class HostRuntime(Runtime):
         self._master_fd: int | None = None
         self._pid: int | None = None
         self._username: str | None = None
+        self.file_identity: TerminalFileIdentity | None = None
         self._alive: bool = False
         self._read_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self._read_task: asyncio.Task | None = None
@@ -34,6 +57,7 @@ class HostRuntime(Runtime):
         cwd: str | None = None,
         env: dict | None = None,
         local_user: LocalUser | None = None,
+        allow_files: bool = False,
     ) -> None:
         if self._alive:
             raise RuntimeError("Runtime is already running")
@@ -63,6 +87,8 @@ class HostRuntime(Runtime):
             )
 
         self._username = username
+        self.file_identity = None
+        groups = tuple(os.getgrouplist(username, gid)) if needs_user_switch else tuple(os.getgroups())
 
         # Preserve inherited locale settings so shell startup files can customize them.
         child_env = os.environ.copy()
@@ -108,23 +134,51 @@ class HostRuntime(Runtime):
 
         if env:
             child_env.update(env)
+        # Terminal users must not inherit service configuration such as the JWT key.
+        child_env = {key: value for key, value in child_env.items() if not key.startswith("MEBTTY_")}
 
         effective_cwd = cwd if cwd and os.path.isdir(cwd) else home
 
-        pid, master_fd = pty.fork()
+        status_r, status_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            pid, master_fd = pty.fork()
+        except BaseException:
+            os.close(status_r)
+            os.close(status_w)
+            raise
 
         if pid == 0:
-            # Child process
-            if needs_user_switch:
-                os.initgroups(username, gid)
-                os.setgid(gid)
-                os.setuid(uid)
-            os.chdir(effective_cwd)
-            # Start as login shell: argv[0] prefixed with '-'
-            login_name = "-" + os.path.basename(shell)
-            os.execve(shell, [login_name], child_env)
+            os.close(status_r)
+            try:
+                if needs_user_switch:
+                    os.setgroups(groups)
+                    os.setgid(gid)
+                    os.setuid(uid)
+                os.chdir(effective_cwd)
+                # Start as login shell: argv[0] prefixed with '-'.
+                login_name = "-" + os.path.basename(shell)
+                os.execve(shell, [login_name], child_env)
+            except BaseException:
+                # Never return to the inherited service process on setup failure.
+                with suppress(OSError):
+                    os.write(status_w, b"!")
+                os._exit(126)
 
-        # Parent process
+        os.close(status_w)
+        try:
+            # Successful exec closes the child write end via CLOEXEC.
+            if await _wait_for_shell_exec(status_r):
+                raise RuntimeError("Could not start the terminal shell as the selected user")
+        except BaseException:
+            os.close(master_fd)
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            with suppress(ChildProcessError):
+                await asyncio.to_thread(os.waitpid, pid, 0)
+            raise
+        finally:
+            os.close(status_r)
+
         self._pid = pid
         self._master_fd = master_fd
         self._alive = True
@@ -140,6 +194,8 @@ class HostRuntime(Runtime):
 
         # Start async read loop using asyncio event-driven I/O
         self._read_task = asyncio.create_task(self._read_loop())
+        if allow_files and local_user is not None and local_user.uid != 0:
+            self.file_identity = TerminalFileIdentity(local_user, groups)
 
         logger.info(
             "HostRuntime started: pid=%d, fd=%d, shell=%s",

@@ -6,6 +6,12 @@ import sys
 
 
 def main():
+    if sys.argv[1:] == ["--mebtty-file-worker"]:
+        # Only the filesystem worker runs here, already under the terminal UID.
+        from app.file.worker import main as file_worker_main
+
+        raise SystemExit(file_worker_main())
+
     # In PyInstaller --onefile mode, sys._MEIPASS is the temp extraction directory
     if hasattr(sys, "_MEIPASS"):
         bundled_frontend = os.path.join(sys._MEIPASS, "frontend_dist")

@@ -59,9 +59,8 @@ MebTTY 还提供一套一等公民的**插件系统**。文件浏览器、默认
 - **可选行号** — 可在设置中开启文件编辑器行号
 - **Catppuccin 文件图标** — 200+ 主题化 SVG 文件和文件夹图标
 - **右键菜单** — 右键点击快速执行文件操作
-- **本地用户默认目录** — 首次打开跟随活动终端 `cwd`；否则从最近登录过的本地终端用户家目录开始
-- **可配置根目录** — 使用 `MEBTTY_BROWSE_ROOT` 覆盖文件浏览器根目录
-- **路径安全检查** — 相对路径从解析后的浏览根目录开始；绝对路径会被规范化并依赖系统权限控制
+- **本地用户权限** — 按活动终端实际认证的 Linux 用户权限访问文件
+- **根目录导航** — 小房子默认打开 `/`，可用 `MEBTTY_BROWSE_ROOT` 将浏览范围限制在指定目录
 
 ### 外观与自定义
 
@@ -210,7 +209,7 @@ sudo ./install.sh
 
 安装后，MebTTY 作为受管理的 systemd 服务运行。服务以 root 启动，以便通过 PAM 认证本地用户，并像 `sshd` / `login` 一样把终端会话降权到所选本地用户的 uid/gid。
 
-文件浏览器不会把 systemd 服务账户的家目录作为正常起始目录。从活动终端打开时，它会从该终端当前工作目录开始；如果还没有活动终端路径，则回退到当前 MebTTY 用户最近登录过的本地终端用户家目录。只有需要强制所有文件浏览请求使用固定根目录时，才设置 `MEBTTY_BROWSE_ROOT`。
+内置文件浏览器需要一个通过 PAM 认证创建的非 root Linux 终端。它从活动终端有权访问的工作目录打开，否则打开登录用户的家目录。小房子默认跳到 `/`；读写始终使用终端最初登录的 Linux 用户权限，不随终端里的 `sudo` 提升。若设置 `MEBTTY_BROWSE_ROOT`，浏览范围限于指定目录，小房子无权访问 `/` 时会停留在原处。点击面包屑空白处可以输入路径。请使用真实目录的绝对路径，不要使用符号链接。本机文件浏览器需要 x86-64 或 arm64 上的 Linux 5.6 及以上版本，并需要挂载 `/proc`。服务重启后需要新建一次经过本地认证的终端，才能使用侧栏访问文件。
 
 ```bash
 sudo systemctl start mebtty      # 启动服务
@@ -250,7 +249,7 @@ AUR 包会安装 `mebtty` systemd 服务。包安装过程中不会自动启动�
 | ------------------------------------ | ---------------------------------- | ------------------------------------ |
 | `MEBTTY_SECRET_KEY`                  | 自动生成                           | JWT 签名密钥。**生产环境必须设置。** |
 | `MEBTTY_DATABASE_URL`                | `sqlite+aiosqlite:///./mebtty.db`  | 数据库连接字符串                     |
-| `MEBTTY_BROWSE_ROOT`                 | 本地终端用户家目录                 | 可选的文件浏览器固定根目录           |
+| `MEBTTY_BROWSE_ROOT`                 | 未设置（在 Linux 用户权限内浏览 `/`） | 可选的文件浏览器固定根目录           |
 | `MEBTTY_AUTH_RATE_LIMIT_ATTEMPTS`    | `5`                                | 错误认证达到多少次后锁定；设为 `0` 表示禁用 |
 | `MEBTTY_AUTH_RATE_LIMIT_WINDOW_SECONDS` | `300`                            | 统计错误认证次数的时间窗口，单位秒   |
 | `MEBTTY_AUTH_RATE_LIMIT_LOCKOUT_SECONDS` | `300`                           | 错误认证过多后的锁定时间，单位秒     |
@@ -270,7 +269,7 @@ AUR 包会安装 `mebtty` systemd 服务。包安装过程中不会自动启动�
 | `MEBTTY_PLUGIN_SIGNATURE_REQUIRED`   | `false`                            | 预留：是否强制插件签名校验           |
 | `MEBTTY_PLUGIN_BACKEND_CODE_ENABLED` | `false`                            | 预留：是否允许可信后端插件代码       |
 
-作为 systemd 服务安装时，Web 应用以 root 启动。创建终端时，用户需要输入本地用户名和密码。PAM 认证通过后，终端进程会降权到该本地用户；如果未填写工作目录，则默认进入该用户的家目录。文件浏览器默认使用活动终端 `cwd` 或最近登录过的本地终端用户家目录，而不是 systemd 服务账户的家目录。
+作为 systemd 服务安装时，Web 应用以 root 启动。创建终端时，用户需要输入本地用户名和密码。PAM 认证通过后，终端进程会降权到该本地用户；如果未填写工作目录，则默认进入该用户的家目录。
 
 ### 生产环境示例
 
@@ -428,11 +427,14 @@ mebtty/
 
 ### 文件
 
+本机文件浏览请求使用活动终端的 `session_id`（浏览和读取用查询参数，写入和申请下载用 JSON，其他操作用表单）。下载使用下载票据接口返回的短期 URL，不在 URL 中携带 Web 账号的访问令牌。
+
 | 方法 | 端点                         | 说明               |
 | ---- | ---------------------------- | ------------------ |
 | GET  | `/api/files/browse`          | 浏览目录内容       |
 | POST | `/api/files/upload-browse`   | 上传文件到目录     |
-| GET  | `/api/files/download-browse` | 下载文件           |
+| POST | `/api/files/download-browse-ticket` | 申请限定文件及活动终端的下载 URL |
+| GET  | `/api/files/download-browse` | 凭下载票据下载文件 |
 | GET  | `/api/files/read`            | 读取文本文件用于编辑 |
 | PUT  | `/api/files/write`           | 保存文本文件       |
 | POST | `/api/files/mkdir`           | 创建新目录         |

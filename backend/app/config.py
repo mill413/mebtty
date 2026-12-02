@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_LOCKOUT_SECONDS: int = 300
     UPLOAD_DIR: str = "./uploads"
     MAX_UPLOAD_SIZE: int = 100 * 1024 * 1024  # 100MB
+    BROWSE_ROOT: str = ""  # Optional extra boundary for the local file browser
     STATIC_DIR: str = ""  # Empty = auto-detect
     REGISTRATION_ENABLED: bool = True
     ALLOW_ROOT_LOCAL_USER: bool = False

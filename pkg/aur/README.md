@@ -15,7 +15,7 @@ After installing, adjust the PAM service in `/etc/mebtty/mebtty.env` if your sys
 MEBTTY_PAM_SERVICE=login
 ```
 
-The file browser normally starts from the active terminal's current working directory. If no active terminal directory is available yet, it starts from the current MebTTY user's most recent local terminal user's home directory, not from the systemd service account's home directory. Set `MEBTTY_BROWSE_ROOT` in `/etc/mebtty/mebtty.env` only when you want a fixed browse root.
+The built-in file browser uses the active PAM-authenticated terminal user's Linux permissions, not the systemd service account's permissions. It opens in the terminal's working directory or login user's home; the home icon opens `/` unless `MEBTTY_BROWSE_ROOT` in `/etc/mebtty/mebtty.env` defines a narrower boundary.
 
 Start the service manually after installation:
 

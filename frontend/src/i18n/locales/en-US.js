@@ -82,6 +82,7 @@ export default {
     noIcons: 'No icons found'
   },
   fileBrowser: {
+    editPath: 'Edit directory path',
     explorer: 'EXPLORER',
     upload: 'Upload to selected directory',
     newFolder: 'New folder in selected directory',
@@ -90,6 +91,15 @@ export default {
     loading: 'Loading...',
     emptyDir: 'Empty directory',
     noProvider: 'No file provider',
+    noTerminal: 'Open or select a terminal to browse local files.',
+    sessionInactive: 'This terminal session is no longer authenticated. Open an authenticated terminal to browse local files.',
+    goToRoot: 'Go to file root ({path})',
+    startingDirectory: 'the starting directory',
+    browseFailed: 'Could not open {path}',
+    showingFallback: 'Could not open {path}. Showing {fallback} instead',
+    inaccessibleItem: 'Cannot access {path}',
+    failedUpload: 'Could not upload {name}',
+    failedDownload: 'Could not download {name}',
     download: 'Download',
     newFolderHere: 'New Folder Here',
     rename: 'Rename',
