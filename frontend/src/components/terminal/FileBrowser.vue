@@ -1,18 +1,21 @@
 <script setup>
-import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { getCatppuccinFileIcon, getCatppuccinFolderIcon } from 'vscode-icon-resolver'
 import { useI18n } from 'vue-i18n'
+import { fileDownloadUrl, fileProviderArgs, isLocalFileProvider } from '../../plugins/file-providers'
+import { fileBreadcrumbSegments, fileErrorMessage } from '../../utils/files'
 
 const { t } = useI18n()
 
 const props = defineProps({
   position: { type: String, default: 'right' },
+  sessionId: { type: String, default: null },
   initialPath: { type: String, default: '' },
   providers: { type: Array, default: () => [] },
   iconPack: { type: Object, default: null }
 })
 
-const emit = defineEmits(['close', 'open-file', 'path-change'])
+const emit = defineEmits(['close', 'open-file'])
 
 const isLeft = computed(() => props.position === 'left')
 
@@ -47,14 +50,17 @@ function stopResize() {
 }
 
 // --- State ---
-const currentPath = ref('')           // current working directory (relative to browse root)
+const currentPath = ref(null)          // null until a directory loads
 const editingPath = ref(false)
 const pathInput = ref(null)
-const absoluteRoot = ref('')           // absolute path of browse root
-const tree = reactive([])              // items at current level
+const reportedRoot = ref(null)
+const browseRoot = computed(() => reportedRoot.value || '/')
+const tree = reactive([])
 const expandedPaths = reactive(new Set())
-const childrenMap = reactive({})       // path -> items[]
+const childrenMap = reactive(new Map())
 const loadingPaths = reactive(new Set())
+const directoryLoading = ref(false)
+const notice = ref('')
 const selectedItem = ref(null)         // currently selected item (for upload/new-folder target)
 const contextMenu = ref({ show: false, x: 0, y: 0, item: null })
 const showNewFolderDialog = ref(false)
@@ -67,133 +73,115 @@ const showDeleteConfirm = ref(false)
 const deleteItem = ref(null)
 const showHidden = ref(false)              // show hidden files (dotfiles)
 const activeProviderId = ref('')
-const mounted = ref(false)
 
 const availableProviders = computed(() => props.providers.filter((provider) => typeof provider?.browse === 'function'))
 const activeProvider = computed(() => {
   return availableProviders.value.find((provider) => provider.id === activeProviderId.value) || availableProviders.value[0] || null
 })
+const localProviderActive = computed(() => isLocalFileProvider(activeProvider.value))
+const scopedSessionId = computed(() => localProviderActive.value ? props.sessionId : null)
+const homePath = computed(() => localProviderActive.value ? '/' : browseRoot.value)
+const noTerminal = computed(() => localProviderActive.value && !scopedSessionId.value)
 const providerCapabilities = computed(() => new Set(activeProvider.value?.capabilities || []))
 const providerSupports = (capability) => providerCapabilities.value.has(capability) || typeof activeProvider.value?.[capability] === 'function'
+const breadcrumbSegments = computed(() => fileBreadcrumbSegments(currentPath.value, browseRoot.value))
+const canModifyDirectory = computed(() => currentPath.value !== null && !directoryLoading.value)
+const activeDir = computed(() => selectedItem.value?.is_dir ? selectedItem.value.path : currentPath.value)
 
-function ensureActiveProvider() {
-  if (!availableProviders.value.length) {
-    activeProviderId.value = ''
-    return
-  }
-  if (!availableProviders.value.some((provider) => provider.id === activeProviderId.value)) {
-    activeProviderId.value = availableProviders.value[0].id
-  }
+// A scope expires on provider/session change. Navigation also invalidates
+// older tree requests within the same scope (polls, expansions, refreshes).
+let activeScope = null
+let viewVersion = 0
+let refreshVersion = null
+let refreshTimer = null
+
+function isCurrentScope(scope) {
+  return scope !== null && scope === activeScope &&
+    scope.provider === activeProvider.value && scope.sessionId === scopedSessionId.value
 }
 
-function normalizeItem(item) {
-  return {
+function isCurrentView(scope, version) {
+  return isCurrentScope(scope) && version === viewVersion
+}
+
+function fetchDirectory(scope, path) {
+  return scope.provider.browse(fileProviderArgs(scope.provider, { path, showHidden: showHidden.value }, scope.sessionId))
+}
+
+function normalizeItems(data, scope) {
+  const { provider, sessionId } = scope
+  return (Array.isArray(data.items) ? data.items : []).map((item) => ({
     accessible: true,
     is_text: false,
     ...item,
-    providerId: activeProvider.value.id,
-    providerLabel: activeProvider.value.label || activeProvider.value.title || activeProvider.value.id
-  }
+    providerId: provider.id,
+    providerKey: provider.key,
+    providerLabel: provider.label || provider.title || provider.id,
+    ...(scope.local ? { sessionId } : {})
+  }))
 }
 
-async function fetchDirectory(path) {
-  if (!activeProvider.value) {
-    return { data: { path: '', absolute_path: '', parent: null, items: [] } }
-  }
-  const data = await activeProvider.value.browse({
-    path: path || '',
-    showHidden: showHidden.value,
-    provider: activeProvider.value
-  })
-  return {
-    data: {
-      path: data.path || path || '',
-      absolute_path: data.absolute_path || data.path || path || '',
-      parent: data.parent ?? null,
-      items: Array.isArray(data.items) ? data.items.map(normalizeItem) : []
-    }
-  }
+function replaceTree(items) {
+  tree.splice(0, tree.length, ...items)
 }
 
-// --- Show hidden files toggle ---
-async function toggleShowHidden() {
-  showHidden.value = !showHidden.value
-  // Reload current directory and all expanded subdirectories without collapsing
-  await refreshAll(false)
+function clearExpansion() {
+  expandedPaths.clear()
+  childrenMap.clear()
+  loadingPaths.clear()
+  selectedItem.value = null
 }
 
-// --- Auto-refresh (polling) ---
-const AUTO_REFRESH_INTERVAL = 5000 // 5 seconds
-let refreshTimer = null
-let isRefreshing = false
-
-function startAutoRefresh() {
-  stopAutoRefresh()
-  refreshTimer = setInterval(autoRefresh, AUTO_REFRESH_INTERVAL)
+function reportError(scope, key, params, err) {
+  notice.value = fileErrorMessage(t, `fileBrowser.${key}`, params, err, scope.local)
 }
 
-function stopAutoRefresh() {
-  if (refreshTimer) {
-    clearInterval(refreshTimer)
-    refreshTimer = null
+function reportBrowseError(scope, path, err) {
+  reportError(scope, 'browseFailed', { path: path || t('fileBrowser.startingDirectory') }, err)
+}
+
+watch(availableProviders, (providers) => {
+  if (!providers.some((provider) => provider.id === activeProviderId.value)) {
+    activeProviderId.value = providers[0]?.id || ''
   }
-}
+}, { immediate: true })
 
-async function autoRefresh() {
-  if (isRefreshing) return
-  isRefreshing = true
-  try {
-    // Refresh current directory
-    if (currentPath.value !== null && currentPath.value !== undefined) {
-      const res = await fetchDirectory(currentPath.value)
-      // Preserve selection if the item still exists
-      const oldSelected = selectedItem.value
-      tree.length = 0
-      tree.push(...res.data.items.map(item => ({ ...item, depth: 0 })))
-      childrenMap[currentPath.value || ''] = res.data.items
+watch([activeProvider, scopedSessionId], ([provider, sessionId]) => {
+  activeScope = provider && !noTerminal.value ? { provider, sessionId, local: localProviderActive.value } : null
+  viewVersion++
+  editingPath.value = false
+  currentPath.value = null
+  reportedRoot.value = null
+  directoryLoading.value = false
+  notice.value = ''
+  replaceTree([])
+  clearExpansion()
+  contextMenu.value = { show: false, x: 0, y: 0, item: null }
+  showNewFolderDialog.value = false
+  showRenameDialog.value = false
+  showDeleteConfirm.value = false
+  renameItem.value = null
+  deleteItem.value = null
 
-      // Try to restore selection
-      if (oldSelected) {
-        const stillExists = tree.find(item => item.path === oldSelected.path && item.name === oldSelected.name)
-        if (stillExists) {
-          selectedItem.value = stillExists
-        } else {
-          selectedItem.value = null
-        }
-      }
-
-      // Refresh all expanded subdirectories
-      for (const path of expandedPaths) {
-        try {
-          const childRes = await fetchDirectory(path)
-          childrenMap[path] = childRes.data.items
-        } catch (err) {
-          // Subdirectory may have been deleted — remove from expanded set
-          expandedPaths.delete(path)
-          delete childrenMap[path]
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Auto-refresh failed:', err)
-  } finally {
-    isRefreshing = false
+  if (activeScope) {
+    loadDirectory(activeScope.local ? props.initialPath : '', { useDefaultOnFailure: activeScope.local })
   }
-}
-const breadcrumbSegments = computed(() => {
-  const path = currentPath.value || '/'
-  const parts = path.split('/').filter(Boolean)
-  const segments = []
-  let accumulated = '/'
-  for (const part of parts) {
-    accumulated = accumulated === '/' ? '/' + part : accumulated + '/' + part
-    segments.push({ label: part, path: accumulated })
-  }
-  return segments
+}, { immediate: true })
+
+onMounted(() => {
+  document.addEventListener('click', closeContextMenu)
+  refreshTimer = setInterval(refreshTree, 5000)
+})
+
+onBeforeUnmount(() => {
+  activeScope = null
+  clearInterval(refreshTimer)
+  document.removeEventListener('click', closeContextMenu)
+  if (isResizing.value) stopResize()
 })
 
 async function editPath() {
-  if (!activeProvider.value) return
+  if (!canModifyDirectory.value) return
   editingPath.value = true
   await nextTick()
   pathInput.value?.focus()
@@ -209,98 +197,122 @@ function submitPath(event) {
   loadDirectory(path.startsWith('/') ? path : `${base}/${path}`)
 }
 
-// Determine target directory for upload/new-folder
-const activeDir = computed(() => {
-  if (selectedItem.value && selectedItem.value.is_dir) {
-    return selectedItem.value.path
-  }
-  return currentPath.value
-})
-
-onMounted(() => {
-  mounted.value = true
-  ensureActiveProvider()
-  if (activeProvider.value) {
-    loadDirectory(props.initialPath || '')
-  }
-  document.addEventListener('click', closeContextMenu)
-  startAutoRefresh()
-})
-
-onUnmounted(() => {
-  document.removeEventListener('click', closeContextMenu)
-  document.removeEventListener('mousemove', onResize)
-  document.removeEventListener('mouseup', stopResize)
-  mounted.value = false
-  stopAutoRefresh()
-})
-
-watch(availableProviders, () => {
-  const previousProvider = activeProviderId.value
-  ensureActiveProvider()
-  if (mounted.value && activeProvider.value && previousProvider !== activeProviderId.value) {
-    loadDirectory('')
-  }
-}, { immediate: true })
-
-watch(activeProviderId, (providerId, previousProviderId) => {
-  if (!mounted.value || !providerId || providerId === previousProviderId) return
-  selectedItem.value = null
-  expandedPaths.clear()
-  for (const key of Object.keys(childrenMap)) delete childrenMap[key]
-  loadDirectory('')
-})
-
 // --- Directory loading ---
-async function loadDirectory(path) {
-  loadingPaths.add(path)
+async function loadDirectory(path, { useDefaultOnFailure = false, ignoreForbidden = false } = {}) {
+  const scope = activeScope
+  if (!isCurrentScope(scope)) return
+  const version = ++viewVersion
+  directoryLoading.value = true
+  loadingPaths.clear()
+  notice.value = ''
+  let requestedPath = path
+  let cwdError
+
   try {
-    const res = await fetchDirectory(path)
-    // API now returns absolute paths for both path and absolute_path
-    const curPath = res.data.path || '/'
-    currentPath.value = curPath
-    emit('path-change', curPath)
-    absoluteRoot.value = '/'
-
-    // Reset tree
-    tree.length = 0
-    tree.push(...res.data.items.map(item => ({ ...item, depth: 0 })))
-    childrenMap[path || ''] = res.data.items
-
-    // Clear stale expanded/children state
-    expandedPaths.clear()
-    for (const key of Object.keys(childrenMap)) {
-      if (key !== (path || '')) delete childrenMap[key]
+    let data
+    try {
+      data = await fetchDirectory(scope, requestedPath)
+    } catch (err) {
+      if (!isCurrentView(scope, version)) return
+      const status = err.response?.status
+      if (!useDefaultOnFailure || !requestedPath || ![400, 403, 404].includes(status)) throw err
+      // An initial terminal cwd may be stale, unreadable or outside the configured root.
+      cwdError = err
+      requestedPath = ''
+      data = await fetchDirectory(scope, requestedPath)
     }
-    selectedItem.value = null
+    if (!isCurrentView(scope, version)) return
+
+    reportedRoot.value = data.root || '/'
+    currentPath.value = scope.local
+      ? (data.absolute_path || data.path || requestedPath || browseRoot.value)
+      : (data.path ?? data.absolute_path ?? requestedPath)
+    replaceTree(normalizeItems(data, scope))
+    clearExpansion()
+    if (cwdError) reportError(scope, 'showingFallback', { path, fallback: currentPath.value }, cwdError)
   } catch (err) {
-    console.error('Failed to load directory:', err)
+    if (isCurrentView(scope, version) && !(ignoreForbidden && err.response?.status === 403)) {
+      reportBrowseError(scope, requestedPath, err)
+    }
   } finally {
-    loadingPaths.delete(path)
+    if (isCurrentView(scope, version)) directoryLoading.value = false
   }
 }
 
 async function loadChildren(item) {
+  const scope = activeScope
+  if (!isCurrentScope(scope) || directoryLoading.value || loadingPaths.has(item.path)) return
   if (expandedPaths.has(item.path)) {
     expandedPaths.delete(item.path)
     return
   }
 
-  if (childrenMap[item.path]) {
+  notice.value = ''
+  if (childrenMap.has(item.path)) {
     expandedPaths.add(item.path)
     return
   }
 
+  const version = viewVersion
   loadingPaths.add(item.path)
   try {
-    const res = await fetchDirectory(item.path)
-    childrenMap[item.path] = res.data.items
+    const data = await fetchDirectory(scope, item.path)
+    if (!isCurrentView(scope, version)) return
+    childrenMap.set(item.path, normalizeItems(data, scope))
     expandedPaths.add(item.path)
   } catch (err) {
-    console.error('Failed to load children:', err)
+    if (isCurrentView(scope, version)) reportBrowseError(scope, item.path, err)
   } finally {
-    loadingPaths.delete(item.path)
+    if (isCurrentView(scope, version)) loadingPaths.delete(item.path)
   }
+}
+
+async function refreshTree(reportErrors = false) {
+  const scope = activeScope
+  const path = currentPath.value
+  const version = viewVersion
+  if (!isCurrentView(scope, version) || directoryLoading.value || path === null || refreshVersion === version) return
+  refreshVersion = version
+  try {
+    const data = await fetchDirectory(scope, path)
+    if (!isCurrentView(scope, version)) return
+    replaceTree(normalizeItems(data, scope))
+
+    for (const childPath of [...expandedPaths]) {
+      try {
+        const child = await fetchDirectory(scope, childPath)
+        if (!isCurrentView(scope, version)) return
+        childrenMap.set(childPath, normalizeItems(child, scope))
+      } catch (err) {
+        if (!isCurrentView(scope, version)) return
+        expandedPaths.delete(childPath)
+        childrenMap.delete(childPath)
+        if (reportErrors) reportBrowseError(scope, childPath, err)
+      }
+    }
+
+    const previous = selectedItem.value
+    if (previous) selectedItem.value = getFlatList().find((item) => item.path === previous.path) || null
+  } catch (err) {
+    if (isCurrentView(scope, version) && (reportErrors || err.response?.data?.detail?.code === 'file_session_inactive')) {
+      reportBrowseError(scope, path, err)
+    }
+  } finally {
+    if (refreshVersion === version) refreshVersion = null
+  }
+}
+
+async function toggleShowHidden() {
+  if (!activeScope || directoryLoading.value) return
+  showHidden.value = !showHidden.value
+  notice.value = ''
+  if (currentPath.value === null) {
+    await loadDirectory('')
+    return
+  }
+  viewVersion++
+  loadingPaths.clear()
+  await refreshTree(true)
 }
 
 // Build flat list with proper depth for rendering
@@ -310,15 +322,10 @@ function getFlatList() {
     for (const item of items) {
       result.push({ ...item, depth })
       if (item.is_dir && expandedPaths.has(item.path)) {
-        const children = childrenMap[item.path]
-        if (children) {
-          addItems(children, depth + 1)
-        }
-      }
-      if (item.is_dir && loadingPaths.has(item.path) && !expandedPaths.has(item.path)) {
-        // show loading under a non-yet-expanded dir
-      } else if (item.is_dir && loadingPaths.has(item.path) && expandedPaths.has(item.path) && !childrenMap[item.path]) {
-        result.push({ name: t('fileBrowser.loading'), depth: depth + 1, is_loading: true, is_dir: false, path: item.path + '/__loading' })
+        const children = childrenMap.get(item.path)
+        if (children) addItems(children, depth + 1)
+      } else if (item.is_dir && loadingPaths.has(item.path)) {
+        result.push({ name: t('fileBrowser.loading'), depth: depth + 1, is_loading: true, path: item.path + '/__loading' })
       }
     }
   }
@@ -328,6 +335,11 @@ function getFlatList() {
 
 // --- Click handlers ---
 function handleClick(item) {
+  if (!isCurrentScope(activeScope)) return
+  if (!item.accessible) {
+    reportError(activeScope, 'inaccessibleItem', { path: item.path })
+    return
+  }
   if (selectedItem.value && selectedItem.value.path === item.path) {
     selectedItem.value = null
     if (item.is_dir) {
@@ -342,6 +354,7 @@ function handleClick(item) {
 }
 
 function handleDblClick(item) {
+  if (!isCurrentScope(activeScope) || !item.accessible) return
   if (item.is_dir) {
     loadDirectory(item.path)
   } else {
@@ -350,60 +363,78 @@ function handleDblClick(item) {
 }
 
 // --- File operations ---
-function downloadFile(item) {
-  if (!activeProvider.value?.downloadUrl) return
-  const token = localStorage.getItem('access_token')
-  const link = document.createElement('a')
-  link.href = activeProvider.value.downloadUrl({ path: item.path, item, token, provider: activeProvider.value })
-  link.download = item.name
-  link.click()
+async function downloadFile(item) {
+  const scope = activeScope
+  if (!isCurrentScope(scope) || !scope.provider.downloadUrl) return
+  notice.value = ''
+  try {
+    const url = await fileDownloadUrl(scope.provider, item, scope.sessionId)
+    if (!isCurrentScope(scope)) return
+    if (!url) throw new Error('Missing download URL')
+    const link = document.createElement('a')
+    link.href = url
+    link.download = item.name
+    link.click()
+  } catch (err) {
+    if (isCurrentScope(scope)) reportError(scope, 'failedDownload', { name: item.name }, err)
+  }
 }
 
 function handleUpload() {
-  if (!activeProvider.value?.upload) return
+  const scope = activeScope
+  if (!isCurrentScope(scope) || !scope.provider.upload || !canModifyDirectory.value) return
   const targetDir = activeDir.value
+  const version = viewVersion
   const input = document.createElement('input')
   input.type = 'file'
   input.multiple = true
   input.onchange = async (e) => {
     const files = e.target.files
-    if (!files.length) return
+    if (!files.length || !isCurrentScope(scope)) return
+    notice.value = ''
     for (const file of files) {
+      if (!isCurrentScope(scope)) return
       try {
-        await activeProvider.value.upload({ targetDir, file, provider: activeProvider.value })
+        await scope.provider.upload(fileProviderArgs(scope.provider, { targetDir, file }, scope.sessionId))
       } catch (err) {
-        console.error('Upload failed:', err)
+        if (isCurrentView(scope, version)) reportError(scope, 'failedUpload', { name: file.name }, err)
       }
     }
-    await refreshAfter(targetDir)
+    await refreshAfter(scope, version, targetDir)
   }
   input.click()
 }
 
 function handleNewFolder() {
-  if (!activeProvider.value?.mkdir) return
+  if (!activeProvider.value?.mkdir || !canModifyDirectory.value) return
   newFolderName.value = ''
   newFolderParent.value = activeDir.value
   showNewFolderDialog.value = true
 }
 
 async function createFolder() {
-  if (!newFolderName.value.trim() || !activeProvider.value?.mkdir) return
+  const scope = activeScope
+  const path = newFolderParent.value
+  const name = newFolderName.value.trim()
+  const version = viewVersion
+  if (!name || !isCurrentScope(scope) || !scope.provider.mkdir) return
   try {
-    await activeProvider.value.mkdir({
-      path: newFolderParent.value,
-      name: newFolderName.value.trim(),
-      provider: activeProvider.value
-    })
+    await scope.provider.mkdir(fileProviderArgs(scope.provider, { path, name }, scope.sessionId))
+    if (!isCurrentScope(scope)) return
     showNewFolderDialog.value = false
-    await refreshAfter(newFolderParent.value)
+    await refreshAfter(scope, version, path)
   } catch (err) {
-    alert(err.response?.data?.detail || t('fileBrowser.failedCreateFolder'))
+    if (isCurrentScope(scope)) alert(fileErrorMessage(t, 'fileBrowser.failedCreateFolder', {}, err, scope.local))
   }
 }
 
 function handleContextMenu(e, item) {
   e.preventDefault()
+  if (!isCurrentScope(activeScope)) return
+  if (!item.accessible) {
+    reportError(activeScope, 'inaccessibleItem', { path: item.path })
+    return
+  }
   selectedItem.value = item
   contextMenu.value = { show: true, x: e.clientX, y: e.clientY, item }
 }
@@ -441,18 +472,18 @@ function promptRename(item) {
 }
 
 async function rename() {
-  if (!renameNewName.value.trim() || !renameItem.value || !activeProvider.value?.rename) return
+  const scope = activeScope
+  const item = renameItem.value
+  const newName = renameNewName.value.trim()
+  const version = viewVersion
+  if (!newName || !item || !isCurrentScope(scope) || !scope.provider.rename) return
   try {
-    await activeProvider.value.rename({
-      path: renameItem.value.path,
-      newName: renameNewName.value.trim(),
-      item: renameItem.value,
-      provider: activeProvider.value
-    })
+    await scope.provider.rename(fileProviderArgs(scope.provider, { path: item.path, newName, item }, scope.sessionId))
+    if (!isCurrentScope(scope)) return
     showRenameDialog.value = false
-    await refreshParent(renameItem.value)
+    await refreshParent(scope, version, item)
   } catch (err) {
-    alert(err.response?.data?.detail || t('fileBrowser.failedRename'))
+    if (isCurrentScope(scope)) alert(fileErrorMessage(t, 'fileBrowser.failedRename', {}, err, scope.local))
   }
 }
 
@@ -462,69 +493,43 @@ function promptDelete(item) {
 }
 
 async function confirmDelete() {
-  if (!deleteItem.value || !activeProvider.value?.delete) return
+  const scope = activeScope
+  const item = deleteItem.value
+  const version = viewVersion
+  if (!item || !isCurrentScope(scope) || !scope.provider.delete) return
   try {
-    await activeProvider.value.delete({
-      path: deleteItem.value.path,
-      item: deleteItem.value,
-      provider: activeProvider.value
-    })
+    await scope.provider.delete(fileProviderArgs(scope.provider, { path: item.path, item }, scope.sessionId))
+    if (!isCurrentScope(scope)) return
     showDeleteConfirm.value = false
-    expandedPaths.delete(deleteItem.value.path)
-    await refreshParent(deleteItem.value)
+    await refreshParent(scope, version, item)
   } catch (err) {
-    alert(err.response?.data?.detail || t('fileBrowser.failedDelete'))
+    if (isCurrentScope(scope)) alert(fileErrorMessage(t, 'fileBrowser.failedDelete', {}, err, scope.local))
   }
 }
 
 // --- Refresh helpers ---
-async function refreshAfter(path) {
+async function refreshAfter(scope, version, path) {
+  if (!isCurrentView(scope, version)) return
   if (path === currentPath.value || path === '') {
-    // Refresh current tree root
-    await loadDirectory(currentPath.value)
+    viewVersion++
+    loadingPaths.clear()
+    await refreshTree(true)
     return
   }
-  // Refresh a subdirectory's children
+
   try {
-    const res = await fetchDirectory(path)
-    childrenMap[path] = res.data.items
+    const data = await fetchDirectory(scope, path)
+    if (isCurrentView(scope, version)) childrenMap.set(path, normalizeItems(data, scope))
   } catch (err) {
-    console.error('Failed to refresh:', err)
+    if (isCurrentView(scope, version)) reportBrowseError(scope, path, err)
   }
 }
 
-async function refreshAll(clearSelection = true) {
-  try {
-    // Reload current directory
-    const res = await fetchDirectory(currentPath.value)
-    tree.length = 0
-    tree.push(...res.data.items.map(item => ({ ...item, depth: 0 })))
-    childrenMap[currentPath.value || ''] = res.data.items
-
-    if (clearSelection) {
-      selectedItem.value = null
-    }
-
-    // Reload all expanded subdirectories
-    for (const path of expandedPaths) {
-      try {
-        const childRes = await fetchDirectory(path)
-        childrenMap[path] = childRes.data.items
-      } catch (err) {
-        expandedPaths.delete(path)
-        delete childrenMap[path]
-      }
-    }
-  } catch (err) {
-    console.error('Failed to reload directory:', err)
-  }
-}
-
-async function refreshParent(item) {
-  const parts = item.path.split('/')
-  parts.pop()
-  const parentPath = parts.join('/')
-  return refreshAfter(parentPath)
+function refreshParent(scope, version, item) {
+  if (!isCurrentView(scope, version)) return
+  expandedPaths.delete(item.path)
+  childrenMap.delete(item.path)
+  return refreshAfter(scope, version, item.path.slice(0, Math.max(0, item.path.lastIndexOf('/'))))
 }
 
 // --- Icon helpers (Catppuccin VSCode Icons) ---
@@ -611,27 +616,27 @@ function getIndentStyle(depth) {
         </select>
       </div>
       <div class="fb-actions">
-        <button v-if="providerSupports('upload')" class="fb-btn-icon" @click="handleUpload" :title="t('fileBrowser.upload')">
+        <button v-if="providerSupports('upload')" class="fb-btn-icon" :disabled="!canModifyDirectory" @click="handleUpload" :title="t('fileBrowser.upload')">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
             <polyline points="17 8 12 3 7 8"/>
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
         </button>
-        <button v-if="providerSupports('mkdir')" class="fb-btn-icon" @click="handleNewFolder" :title="t('fileBrowser.newFolder')">
+        <button v-if="providerSupports('mkdir')" class="fb-btn-icon" :disabled="!canModifyDirectory" @click="handleNewFolder" :title="t('fileBrowser.newFolder')">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/>
             <line x1="12" y1="11" x2="12" y2="17"/>
             <line x1="9" y1="14" x2="15" y2="14"/>
           </svg>
         </button>
-        <button class="fb-btn-icon" @click="toggleShowHidden" :class="{ active: showHidden }" :title="t('fileBrowser.showHidden')">
+        <button class="fb-btn-icon" :disabled="!activeProvider || noTerminal || directoryLoading" @click="toggleShowHidden" :class="{ active: showHidden }" :title="t('fileBrowser.showHidden')">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/>
             <line x1="1" y1="1" x2="23" y2="23"/>
           </svg>
         </button>
-        <button class="fb-btn-icon" @click="loadDirectory(currentPath)" :title="t('fileBrowser.refresh')">
+        <button class="fb-btn-icon" :disabled="!activeProvider || noTerminal || directoryLoading" @click="loadDirectory(currentPath ?? '')" :title="t('fileBrowser.refresh')">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="23 4 23 10 17 10"/>
             <path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/>
@@ -657,19 +662,37 @@ function getIndentStyle(depth) {
       />
       <template v-else>
         <div class="fb-bc-trail" @click.self="editPath">
-          <span class="fb-bc-home" @click="loadDirectory('/')" title="/">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="fb-bc-icon">
+          <button
+            type="button"
+            class="fb-bc-home"
+            :disabled="!activeProvider || noTerminal || (directoryLoading && !reportedRoot)"
+            :title="t('fileBrowser.goToRoot', { path: homePath })"
+            :aria-label="t('fileBrowser.goToRoot', { path: homePath })"
+            :aria-current="currentPath === homePath ? 'location' : undefined"
+            @click="loadDirectory(homePath, { ignoreForbidden: true })"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="fb-bc-icon" aria-hidden="true">
               <path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
               <polyline points="9 22 9 12 15 12 15 22"/>
             </svg>
-          </span>
-          <span class="fb-bc-sep">/</span>
-          <template v-for="(seg, i) in breadcrumbSegments" :key="seg.path + '-' + i">
-            <span
+            <span>{{ homePath }}</span>
+          </button>
+          <button
+            v-if="homePath !== browseRoot"
+            type="button"
+            class="fb-bc-segment"
+            :aria-current="currentPath === browseRoot ? 'location' : undefined"
+            @click="loadDirectory(browseRoot)"
+          >{{ browseRoot }}</button>
+          <span v-if="browseRoot !== '/' && breadcrumbSegments.length" class="fb-bc-sep">/</span>
+          <template v-for="(seg, i) in breadcrumbSegments" :key="seg.path">
+            <button
+              type="button"
               class="fb-bc-segment"
               :class="{ active: seg.path === currentPath }"
+              :aria-current="seg.path === currentPath ? 'location' : undefined"
               @click="loadDirectory(seg.path)"
-            >{{ seg.label }}</span>
+            >{{ seg.label }}</button>
             <span v-if="i < breadcrumbSegments.length - 1" class="fb-bc-sep">/</span>
           </template>
         </div>
@@ -678,11 +701,13 @@ function getIndentStyle(depth) {
           class="fb-edit-path"
           :aria-label="t('fileBrowser.editPath')"
           :title="t('fileBrowser.editPath')"
-          :disabled="!activeProvider"
+          :disabled="!canModifyDirectory"
           @click="editPath"
         ></button>
       </template>
     </div>
+
+    <div v-if="notice" class="fb-notice" role="alert">{{ notice }}</div>
 
     <!-- Tree view -->
     <div class="fb-tree" @click.self="selectedItem = null">
@@ -696,9 +721,9 @@ function getIndentStyle(depth) {
             'is-inaccessible': !item.accessible
           }"
           :style="getIndentStyle(item.depth)"
-          @click="item.accessible && handleClick(item)"
-          @dblclick="item.accessible && handleDblClick(item)"
-          @contextmenu="item.accessible && handleContextMenu($event, item)"
+          @click="handleClick(item)"
+          @dblclick="handleDblClick(item)"
+          @contextmenu="handleContextMenu($event, item)"
         >
           <!-- Chevron for directories -->
           <span v-if="item.is_dir && item.accessible" class="fb-chevron" :class="{ expanded: expandedPaths.has(item.path) }">
@@ -744,7 +769,13 @@ function getIndentStyle(depth) {
       <div v-if="!activeProvider" class="fb-empty">
         {{ t('fileBrowser.noProvider') }}
       </div>
-      <div v-else-if="tree.length === 0 && !loadingPaths.has(currentPath)" class="fb-empty">
+      <div v-else-if="noTerminal" class="fb-empty">
+        {{ t('fileBrowser.noTerminal') }}
+      </div>
+      <div v-else-if="directoryLoading && tree.length === 0" class="fb-empty">
+        {{ t('fileBrowser.loading') }}
+      </div>
+      <div v-else-if="currentPath !== null && tree.length === 0" class="fb-empty">
         {{ t('fileBrowser.emptyDir') }}
       </div>
     </div>
@@ -945,9 +976,15 @@ function getIndentStyle(depth) {
   transition: all var(--transition);
 }
 
-.fb-btn-icon:hover {
+.fb-btn-icon:hover:not(:disabled) {
   background: var(--surface);
   color: var(--text);
+}
+
+.fb-btn-icon:disabled,
+.fb-bc-home:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .fb-btn-icon.active {
@@ -1015,19 +1052,14 @@ function getIndentStyle(depth) {
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  padding: 1px 3px;
-  border-radius: 3px;
-  flex-shrink: 0;
-  transition: all 0.1s;
 }
 
-.fb-bc-home:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-
+.fb-bc-home,
 .fb-bc-segment {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
   cursor: pointer;
   padding: 1px 3px;
   border-radius: 3px;
@@ -1035,6 +1067,7 @@ function getIndentStyle(depth) {
   flex-shrink: 0;
 }
 
+.fb-bc-home:hover:not(:disabled),
 .fb-bc-segment:hover {
   background: var(--surface);
   color: var(--text);
@@ -1048,6 +1081,13 @@ function getIndentStyle(depth) {
 .fb-bc-sep {
   color: var(--overlay);
   flex-shrink: 0;
+}
+
+.fb-notice {
+  padding: 6px 12px;
+  color: var(--red);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 /* Tree */

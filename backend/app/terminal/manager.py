@@ -2,7 +2,7 @@ import logging
 import os
 import shutil
 
-from app.local_users import LocalUser
+from app.local_users import LocalUser, TerminalFileIdentity
 from app.terminal.host_runtime import HostRuntime
 from app.terminal.runtime import Runtime
 
@@ -44,6 +44,7 @@ class RuntimeManager:
         rows: int,
         cwd: str | None = None,
         local_user: LocalUser | None = None,
+        allow_files: bool = False,
     ) -> Runtime:
         if session_id in self._runtimes:
             existing = self._runtimes[session_id]
@@ -62,6 +63,7 @@ class RuntimeManager:
             rows=rows,
             cwd=cwd,
             local_user=local_user,
+            allow_files=allow_files,
         )
         self._runtimes[session_id] = runtime
         logger.info("Created runtime for session '%s'", session_id)
@@ -69,6 +71,12 @@ class RuntimeManager:
 
     async def get_runtime(self, session_id: str) -> Runtime | None:
         return self._runtimes.get(session_id)
+
+    def file_identity(self, session_id: str) -> TerminalFileIdentity | None:
+        runtime = self._runtimes.get(session_id)
+        if isinstance(runtime, HostRuntime) and runtime.file_identity and runtime.is_alive:
+            return runtime.file_identity
+        return None
 
     async def destroy_runtime(self, session_id: str) -> None:
         runtime = self._runtimes.pop(session_id, None)

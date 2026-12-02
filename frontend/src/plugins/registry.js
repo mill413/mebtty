@@ -1,5 +1,6 @@
 import { computed, h, markRaw, reactive, ref, shallowRef } from 'vue'
 import api from '../services/api'
+import { createLocalFileProvider, isLocalFileProvider } from './file-providers'
 
 const state = reactive({
   plugins: [],
@@ -17,57 +18,7 @@ const state = reactive({
 let loadGeneration = 0
 let contributionSequence = 0
 
-const localFileProvider = {
-  id: 'builtin.local-files',
-  label: 'Local Files',
-  capabilities: ['browse', 'read', 'write', 'upload', 'download', 'mkdir', 'rename', 'delete'],
-  async browse({ path = '', showHidden = false }) {
-    const { data } = await api.get('/api/files/browse', {
-      params: { path, show_hidden: showHidden }
-    })
-    return data
-  },
-  async read({ path }) {
-    const { data } = await api.get('/api/files/read', { params: { path } })
-    return data
-  },
-  async write({ path, content, mtime }) {
-    const { data } = await api.put('/api/files/write', { path, content, mtime })
-    return data
-  },
-  async upload({ targetDir, file }) {
-    const formData = new FormData()
-    formData.append('file', file)
-    formData.append('target_dir', targetDir)
-    const { data } = await api.post('/api/files/upload-browse', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
-    })
-    return data
-  },
-  async mkdir({ path, name }) {
-    const formData = new FormData()
-    formData.append('path', path)
-    formData.append('name', name)
-    const { data } = await api.post('/api/files/mkdir', formData)
-    return data
-  },
-  async rename({ path, newName }) {
-    const formData = new FormData()
-    formData.append('path', path)
-    formData.append('new_name', newName)
-    const { data } = await api.post('/api/files/rename', formData)
-    return data
-  },
-  async delete({ path }) {
-    const formData = new FormData()
-    formData.append('path', path)
-    const { data } = await api.post('/api/files/delete', formData)
-    return data
-  },
-  downloadUrl({ path, token }) {
-    return `/api/files/download-browse?path=${encodeURIComponent(path)}&token=${token}`
-  }
-}
+const localFileProvider = createLocalFileProvider(api)
 
 function clearContributions() {
   state.plugins = []
@@ -97,7 +48,7 @@ function normalizeContribution(plugin, contribution, type) {
     normalized.component = markRaw(normalized.component)
   }
 
-  if (type === 'fileProvider' && normalized.id === localFileProvider.id) {
+  if (type === 'fileProvider' && isLocalFileProvider(normalized)) {
     return { ...localFileProvider, ...normalized }
   }
 

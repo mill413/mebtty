@@ -59,9 +59,8 @@ Deploy with a single script or Docker — and access your server from anywhere.
 - **Optional Line Numbers** — File editor line numbers can be enabled in settings
 - **Catppuccin File Icons** — 200+ themed SVG icons for files and folders
 - **Context Menu** — Right-click for quick file operations
-- **Local User Defaults** — First open follows the active terminal `cwd`; otherwise it starts from the most recent local terminal user's home directory
-- **Configurable Root** — Override the file browser root with `MEBTTY_BROWSE_ROOT`
-- **Path Safety Checks** — Relative paths start from the resolved browse root; absolute paths are resolved and rely on OS permissions
+- **Local User Permissions** — Files are accessed as the Linux user authenticated for the active terminal
+- **Root Navigation** — The home icon opens `/`; an optional `MEBTTY_BROWSE_ROOT` limits navigation to that directory
 
 ### Appearance & Customization
 
@@ -210,7 +209,7 @@ sudo ./install.sh
 
 After installation, MebTTY runs as a managed systemd service. The service starts as root so it can authenticate local users with PAM and drop terminal sessions to the selected user's uid/gid, similar to `sshd` and `login`.
 
-The file browser does not use the systemd service account's home directory as its normal starting point. When opened from an active terminal, it starts from that terminal's current working directory. If there is no active terminal path yet, it falls back to the current MebTTY user's most recent local terminal user's home directory. Set `MEBTTY_BROWSE_ROOT` only when you want to force a fixed browse root for every file browser request.
+The built-in local file browser requires a running terminal created with a non-root Linux user and PAM authentication. It starts at the active terminal's accessible working directory or the login user's home. The home icon opens `/` by default; reads and writes use the original login user's permissions, even if the terminal runs `sudo`. An absolute directory in `MEBTTY_BROWSE_ROOT` limits browsing to that directory. Clicking the home icon keeps the current view when access to `/` is denied. Click the empty area of the breadcrumb bar to enter a path. Use a real directory, not a symlink. The local provider needs Linux 5.6 or later on x86-64 or arm64 with `/proc` mounted. After a server restart, create a new authenticated terminal to enable file access again.
 
 ```bash
 sudo systemctl start mebtty      # Start the service
@@ -250,7 +249,7 @@ All settings are configured via environment variables (prefix: `MEBTTY_`):
 | -------------------------------------- | -------------------------------------- | -------------------------------------------- |
 | `MEBTTY_SECRET_KEY`                    | Auto-generated                         | JWT signing key. **Set this in production.** |
 | `MEBTTY_DATABASE_URL`                  | `sqlite+aiosqlite:///./mebtty.db`      | Database connection string                   |
-| `MEBTTY_BROWSE_ROOT`                   | Local terminal user's home directory   | Optional fixed root directory for the file browser |
+| `MEBTTY_BROWSE_ROOT`                   | Unset (`/` within Linux user permissions) | Optional fixed root directory for the file browser |
 | `MEBTTY_AUTH_RATE_LIMIT_ATTEMPTS`      | `5`                                    | Failed authentication attempts before lockout; set `0` to disable |
 | `MEBTTY_AUTH_RATE_LIMIT_WINDOW_SECONDS` | `300`                                  | Time window for failed authentication attempts |
 | `MEBTTY_AUTH_RATE_LIMIT_LOCKOUT_SECONDS` | `300`                                 | Lockout duration after too many failed authentication attempts |
@@ -270,7 +269,7 @@ All settings are configured via environment variables (prefix: `MEBTTY_`):
 | `MEBTTY_PLUGIN_SIGNATURE_REQUIRED`     | `false`                                | Reserved flag for signature enforcement       |
 | `MEBTTY_PLUGIN_BACKEND_CODE_ENABLED`   | `false`                                | Reserved flag for trusted backend plugin code |
 
-When installed as a system service, the web application starts as root. When creating a terminal, users enter a local username and password. After PAM authentication succeeds, the terminal process drops privileges to that local user and defaults to that user's home directory when no working directory is provided. The file browser uses the active terminal `cwd` or the most recent local terminal user's home directory by default, not the systemd service account's home directory.
+When installed as a system service, the web application starts as root. When creating a terminal, users enter a local username and password. After PAM authentication succeeds, the terminal process drops privileges to that local user and defaults to that user's home directory when no working directory is provided.
 
 ### Production Example
 
@@ -435,11 +434,14 @@ The terminal uses a custom binary protocol for efficiency:
 
 ### Files
 
+Local browser requests use the active terminal’s `session_id` (query for browse/read, JSON for write/ticket, form for other operations). Downloads use the short-lived URL returned by the ticket endpoint, not a web access token in the URL.
+
 | Method | Endpoint                       | Description                      |
 | ------ | ------------------------------ | -------------------------------- |
 | GET    | `/api/files/browse`            | Browse directory contents        |
 | POST   | `/api/files/upload-browse`     | Upload file to a directory       |
-| GET    | `/api/files/download-browse`   | Download a file                  |
+| POST   | `/api/files/download-browse-ticket` | Issue a download URL scoped to a file and live terminal |
+| GET    | `/api/files/download-browse`   | Download a file using its ticket |
 | GET    | `/api/files/read`              | Read a text file for editing     |
 | PUT    | `/api/files/write`             | Save a text file                 |
 | POST   | `/api/files/mkdir`             | Create a new directory           |

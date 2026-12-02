@@ -2,7 +2,8 @@ import ctypes
 import ctypes.util
 import os
 import pwd
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import uuid4
 
 from app.config import settings
 
@@ -23,6 +24,13 @@ class LocalUser:
     gid: int
     home: str
     shell: str
+
+
+@dataclass(frozen=True)
+class TerminalFileIdentity:
+    user: LocalUser
+    groups: tuple[int, ...]
+    generation: str = field(default_factory=lambda: uuid4().hex)
 
 
 def _is_interactive_user(entry: pwd.struct_passwd) -> bool:
@@ -76,6 +84,7 @@ class _PamResponse(ctypes.Structure):
 
 
 _PAM_SUCCESS = 0
+_PAM_USER = 2
 _PAM_PROMPT_ECHO_OFF = 1
 _PAM_PROMPT_ECHO_ON = 2
 _PAM_ERROR_MSG = 3
@@ -160,6 +169,8 @@ def authenticate_local_user(username: str, password: str) -> bool:
     pam.pam_authenticate.restype = ctypes.c_int
     pam.pam_acct_mgmt.argtypes = [ctypes.c_void_p, ctypes.c_int]
     pam.pam_acct_mgmt.restype = ctypes.c_int
+    pam.pam_get_item.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    pam.pam_get_item.restype = ctypes.c_int
     pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
     pam.pam_end.restype = ctypes.c_int
 
@@ -176,6 +187,13 @@ def authenticate_local_user(username: str, password: str) -> bool:
         status = pam.pam_authenticate(handle, 0)
     if status == _PAM_SUCCESS:
         status = pam.pam_acct_mgmt(handle, 0)
+    if status == _PAM_SUCCESS:
+        authenticated_user = ctypes.c_void_p()
+        status = pam.pam_get_item(handle, _PAM_USER, ctypes.byref(authenticated_user))
+        if status == _PAM_SUCCESS and (
+            not authenticated_user.value or ctypes.string_at(authenticated_user) != username.encode("utf-8")
+        ):
+            status = _PAM_AUTH_ERR
     if handle.value:
         pam.pam_end(handle, status)
 

@@ -1,5 +1,7 @@
 import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 
 from app.terminal.host_runtime import HostRuntime
 
@@ -14,6 +16,15 @@ class TerminalRuntimeReconnectTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await reader.aclose()
         return bytes(output)
+
+    async def test_failed_exec_does_not_publish_a_runtime(self):
+        runtime = HostRuntime()
+        with tempfile.TemporaryDirectory() as temp:
+            missing_shell = Path(temp) / "missing-shell"
+            with self.assertRaisesRegex(RuntimeError, "Could not start the terminal shell"):
+                await runtime.start(str(missing_shell))
+        self.assertFalse(runtime.is_alive)
+        self.assertIsNone(runtime.file_identity)
 
     async def test_output_is_buffered_without_a_websocket_reader(self):
         runtime = HostRuntime()
