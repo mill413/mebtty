@@ -82,6 +82,7 @@ export default {
     noIcons: '没有找到图标'
   },
   fileBrowser: {
+    editPath: '编辑目录路径',
     explorer: '资源管理器',
     upload: '上传到所选目录',
     newFolder: '在所选目录中新建文件夹',
@@ -90,6 +91,15 @@ export default {
     loading: '加载中...',
     emptyDir: '空目录',
     noProvider: '没有可用的文件提供者',
+    noTerminal: '请打开或选择一个终端以浏览本地文件。',
+    sessionInactive: '此终端会话的身份验证已失效。请打开已通过身份验证的终端以浏览本地文件。',
+    goToRoot: '前往文件根目录（{path}）',
+    startingDirectory: '起始目录',
+    browseFailed: '无法打开 {path}',
+    showingFallback: '无法打开 {path}，已改为显示 {fallback}',
+    inaccessibleItem: '无法访问 {path}',
+    failedUpload: '无法上传 {name}',
+    failedDownload: '无法下载 {name}',
     download: '下载',
     newFolderHere: '在此新建文件夹',
     rename: '重命名',

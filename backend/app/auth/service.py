@@ -39,6 +39,19 @@ def create_terminal_ws_token(user_id: str, session_id: str, expires_seconds: int
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
+def create_file_download_token(user_id: str, session_id: str, generation: str, path: str) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(minutes=5)
+    payload = {
+        "sub": user_id,
+        "sid": session_id,
+        "generation": generation,
+        "path": path,
+        "exp": expire,
+        "type": "file_download",
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
 def decode_token(token: str) -> dict:
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])

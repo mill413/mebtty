@@ -152,6 +152,7 @@ async def create_session(
             rows=body.rows,
             cwd=cwd,
             local_user=local_user,
+            allow_files=True,
         )
         await SessionService.update_session_status(db, session.id, "running")
     except Exception as e:

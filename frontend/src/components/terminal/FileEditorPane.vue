@@ -1,17 +1,19 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import api from '../../services/api'
 import { useSettingsStore } from '../../stores/settings'
 import { useI18n } from 'vue-i18n'
 import { formatFileSize } from '../../utils/format'
+import { fileErrorMessage } from '../../utils/files'
 import { usePluginRuntime } from '../../plugins/registry'
+import { fileDownloadUrl, fileProviderArgs, isLocalFileProvider, LOCAL_FILE_PROVIDER_ID } from '../../plugins/file-providers'
 
 const props = defineProps({
   item: { type: Object, required: true },
   position: { type: String, default: 'right' }
 })
 
-const emit = defineEmits(['close', 'dirty-change'])
+const emit = defineEmits(['close'])
+defineExpose({ confirmLeave })
 
 const { t } = useI18n()
 const settingsStore = useSettingsStore()
@@ -32,15 +34,18 @@ const isResizing = ref(false)
 const lineNumbersEl = ref(null)
 let resizeStartX = 0
 let resizeStartWidth = 0
+let itemVersion = 0
+let openedItem = null
+let saveRequest = null
 
 const isLeft = computed(() => props.position === 'left')
 const provider = computed(() => {
-  const providerId = props.item?.providerId || 'builtin.local-files'
-  return pluginRuntime.fileProviders.value.find((candidate) => candidate.id === providerId)
+  const { providerId = LOCAL_FILE_PROVIDER_ID, providerKey } = props.item
+  return pluginRuntime.fileProviders.value.find((candidate) =>
+    candidate.id === providerId && (!providerKey || candidate.key === providerKey))
 })
-const isLocalFile = computed(() => !props.item?.providerId || props.item?.providerId === 'builtin.local-files')
-const canWrite = computed(() => typeof provider.value?.write === 'function' || isLocalFile.value)
-const isDirty = computed(() => mode.value === 'text' && canWrite.value && content.value !== originalContent.value)
+const canWrite = computed(() => typeof provider.value?.write === 'function')
+const isDirty = computed(() => mode.value === 'text' && content.value !== originalContent.value)
 const title = computed(() => metadata.value?.name || props.item?.name || '')
 const lineCount = computed(() => Math.max(1, content.value.split('\n').length))
 const lineNumberWidth = computed(() => `${Math.max(3, String(lineCount.value).length) + 1}ch`)
@@ -55,23 +60,11 @@ const statusText = computed(() => {
   return mode.value === 'text' ? t('fileEditor.ready') : t('fileEditor.readOnly')
 })
 
-watch(() => props.item?.path, () => {
-  openItem()
-}, { immediate: true })
-
-watch(isDirty, (dirty) => {
-  emit('dirty-change', dirty)
-}, { immediate: true })
-
-watch(content, () => {
-  if (!settingsStore.fileAutoSave || !isDirty.value || mode.value !== 'text') return
-  clearSaveTimer()
-  saveTimer.value = setTimeout(() => {
-    saveFile()
-  }, 900)
-})
+watch(() => props.item, openItem, { immediate: true })
+watch(content, scheduleAutoSave)
 
 onBeforeUnmount(() => {
+  itemVersion++
   clearSaveTimer()
   revokeImageUrl()
   stopResize()
@@ -84,115 +77,136 @@ function clearSaveTimer() {
   }
 }
 
-function revokeImageUrl() {
-  if (imageUrl.value) {
-    URL.revokeObjectURL(imageUrl.value)
-    imageUrl.value = ''
-  }
+function scheduleAutoSave() {
+  if (!settingsStore.fileAutoSave || !isDirty.value) return
+  clearSaveTimer()
+  saveTimer.value = setTimeout(saveFile, 900)
 }
 
-async function openItem() {
-  if (mode.value === 'text' && isDirty.value) {
-    if (!settingsStore.fileAutoSave && !window.confirm(t('fileEditor.discardConfirm'))) {
-      return
-    }
-    if (settingsStore.fileAutoSave) {
-      await saveFile()
-      if (isDirty.value || error.value) return
-    }
-  }
+function revokeImageUrl() {
+  if (imageUrl.value.startsWith('blob:')) URL.revokeObjectURL(imageUrl.value)
+  imageUrl.value = ''
+}
 
+function isCurrentItem(item, version) {
+  return item === props.item && version === itemVersion
+}
+
+async function openItem(item) {
+  const version = ++itemVersion
+  const fileProvider = provider.value
+  const isLocal = isLocalFileProvider(fileProvider)
+  openedItem = item
   clearSaveTimer()
   revokeImageUrl()
+  saveRequest = null
   loading.value = true
   saving.value = false
   error.value = ''
+  mode.value = 'info'
   content.value = ''
   originalContent.value = ''
-  metadata.value = props.item
+  metadata.value = item
   lastSavedAt.value = null
 
-  if (props.item?.is_text) {
-    await openTextFile()
-  } else if (props.item?.mime?.startsWith('image/')) {
-    await openImageFile()
-  } else {
-    mode.value = 'info'
-  }
-  loading.value = false
-}
-
-async function openTextFile() {
   try {
-    const data = provider.value?.read
-      ? await provider.value.read({ path: props.item.path, item: props.item, provider: provider.value })
-      : (await api.get('/api/files/read', { params: { path: props.item.path } })).data
-    mode.value = 'text'
-    metadata.value = data
-    originalContent.value = data.content
-    content.value = data.content
-  } catch (err) {
-    const status = err.response?.status
-    if (status === 415 && props.item?.mime?.startsWith('image/')) {
-      await openImageFile()
+    if (!fileProvider) {
+      error.value = t('fileBrowser.noProvider')
       return
     }
-    mode.value = 'info'
-    error.value = err.response?.data?.detail || t('fileEditor.openFailed')
+    if (isLocal && !item.sessionId) {
+      error.value = t('fileBrowser.noTerminal')
+      return
+    }
+
+    const isImage = item.mime?.startsWith('image/')
+    if (item.is_text && fileProvider.read) {
+      try {
+        const data = await fileProvider.read(fileProviderArgs(fileProvider, { path: item.path, item }, item.sessionId))
+        if (!isCurrentItem(item, version)) return
+        mode.value = 'text'
+        metadata.value = data
+        originalContent.value = data.content
+        content.value = data.content
+        return
+      } catch (err) {
+        if (!isCurrentItem(item, version)) return
+        if (err.response?.status !== 415 || !isImage) throw err
+      }
+    }
+    if (isImage && fileProvider.downloadUrl) {
+      const url = await fileDownloadUrl(fileProvider, item, item.sessionId)
+      if (!isCurrentItem(item, version)) return
+      if (!url) throw new Error('Missing preview URL')
+      mode.value = 'image'
+      imageUrl.value = String(url)
+    }
+  } catch (err) {
+    if (isCurrentItem(item, version)) error.value = fileErrorMessage(t, 'fileEditor.openFailed', {}, err, isLocal)
+  } finally {
+    if (isCurrentItem(item, version)) loading.value = false
   }
 }
 
-async function openImageFile() {
-  mode.value = 'image'
-  const token = localStorage.getItem('access_token')
-  if (provider.value?.downloadUrl) {
-    imageUrl.value = provider.value.downloadUrl({ path: props.item.path, item: props.item, token, provider: provider.value })
-  } else if (isLocalFile.value) {
-    imageUrl.value = `/api/files/download-browse?path=${encodeURIComponent(props.item.path)}&token=${token}`
-  } else {
-    mode.value = 'info'
-  }
-}
-
-async function saveFile() {
-  if (mode.value !== 'text' || !isDirty.value || saving.value || !canWrite.value) return
+function saveFile() {
+  if (saveRequest) return saveRequest
+  if (!isDirty.value || !canWrite.value || openedItem !== props.item) return
   clearSaveTimer()
   saving.value = true
   error.value = ''
-  try {
-    const data = provider.value?.write
-      ? await provider.value.write({
-        path: metadata.value.path,
-        content: content.value,
-        mtime: metadata.value.mtime,
-        item: props.item,
-        provider: provider.value
-      })
-      : (await api.put('/api/files/write', {
-        path: metadata.value.path,
-        content: content.value,
-        mtime: metadata.value.mtime
-      })).data
-    metadata.value = { ...metadata.value, ...data }
-    originalContent.value = content.value
-    lastSavedAt.value = new Date()
-  } catch (err) {
-    error.value = err.response?.data?.detail || t('fileEditor.saveFailed')
-  } finally {
-    saving.value = false
+
+  // Both the target and the content must come from the file being saved,
+  // not from the current terminal tab or later edits while the save is pending.
+  const item = openedItem
+  const version = itemVersion
+  const fileProvider = provider.value
+  const path = metadata.value.path || item.path
+  const mtime = metadata.value.mtime
+  const savedContent = content.value
+  const save = async () => {
+    try {
+      const data = await fileProvider.write(fileProviderArgs(fileProvider, { path, content: savedContent, mtime, item }, item.sessionId))
+      if (!isCurrentItem(item, version)) return
+      metadata.value = { ...metadata.value, ...data }
+      originalContent.value = savedContent
+      lastSavedAt.value = new Date()
+      scheduleAutoSave()
+    } catch (err) {
+      if (isCurrentItem(item, version)) {
+        error.value = fileErrorMessage(t, 'fileEditor.saveFailed', {}, err, isLocalFileProvider(fileProvider))
+      }
+    }
   }
+  const request = save().finally(() => {
+    if (saveRequest !== request) return
+    saveRequest = null
+    saving.value = false
+  })
+  saveRequest = request
+  return request
+}
+
+async function confirmLeave() {
+  if (!isDirty.value) return true
+  if (!settingsStore.fileAutoSave) return window.confirm(t('fileEditor.discardConfirm'))
+  if (saveRequest) {
+    await saveRequest
+    if (error.value) return false
+  }
+  await saveFile()
+  return !isDirty.value
 }
 
 async function closePane() {
-  if (isDirty.value) {
-    if (settingsStore.fileAutoSave) {
-      await saveFile()
-      if (isDirty.value || error.value) return
-    } else if (!window.confirm(t('fileEditor.discardConfirm'))) {
-      return
-    }
-  }
-  emit('close')
+  const version = itemVersion
+  if (await confirmLeave() && version === itemVersion) emit('close')
+}
+
+function handleImageError(event) {
+  if (mode.value !== 'image' || event.target.getAttribute('src') !== imageUrl.value) return
+  revokeImageUrl()
+  mode.value = 'info'
+  error.value = t('fileEditor.openFailed')
 }
 
 function handleKeydown(e) {
@@ -294,7 +308,7 @@ function stopResize() {
       </div>
 
       <div v-else-if="mode === 'image'" class="fe-image-wrap">
-        <img :src="imageUrl" :alt="title" />
+        <img :key="imageUrl" :src="imageUrl" :alt="title" @error="handleImageError" />
       </div>
 
       <div v-else class="fe-empty">

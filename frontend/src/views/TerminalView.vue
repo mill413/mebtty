@@ -10,6 +10,7 @@ import StatusBar from '../components/layout/StatusBar.vue'
 import { useI18n } from 'vue-i18n'
 import api from '../services/api'
 import { usePluginRuntime } from '../plugins/registry'
+import { isLocalFileProvider } from '../plugins/file-providers'
 
 import bashIcon from '../assets/shell-icons/gnubash.svg'
 import zshIcon from '../assets/shell-icons/zsh.svg'
@@ -33,9 +34,9 @@ const terminalPaneRef = ref(null)
 const terminalDims = ref({ cols: 80, rows: 24 })
 const connectionStatus = ref('disconnected')
 const showFileBrowser = ref(false)
-const fileBrowserPath = ref('')
 const activeFileItem = ref(null)
-const fileEditorDirty = ref(false)
+const fileEditorRef = ref(null)
+let fileOpenVersion = 0
 const showUserMenu = ref(false)
 const zenMode = ref(false)
 const activePluginPanelId = ref('')
@@ -69,6 +70,10 @@ const createError = ref('')
 const creating = ref(false)
 
 const isSettingsTab = computed(() => terminalStore.activeTab?.type === 'settings')
+const fileBrowserSessionId = computed(() => isSettingsTab.value ? null : terminalStore.activeSession)
+const fileBrowserInitialPath = computed(() => fileBrowserSessionId.value ? terminalStore.activeTab?.cwd || '' : '')
+
+watch(fileBrowserSessionId, () => { fileOpenVersion++ }, { flush: 'sync' })
 const pluginSidebarPanels = computed(() => pluginRuntime.panels.value.filter((panel) => {
   if (panel.pluginId === 'builtin.file-browser' || panel.id === 'builtin.file-browser.panel') return false
   return !panel.slot || panel.slot === 'terminal.sidebar'
@@ -260,9 +265,6 @@ function handleRuntimeStatus(status) {
 }
 
 function toggleFileBrowser() {
-  if (!showFileBrowser.value && !fileBrowserPath.value && terminalStore.activeTab?.cwd) {
-    fileBrowserPath.value = terminalStore.activeTab.cwd
-  }
   showFileBrowser.value = !showFileBrowser.value
 }
 
@@ -270,21 +272,24 @@ function closeFileBrowser() {
   showFileBrowser.value = false
 }
 
-function handleFileBrowserPathChange(path) {
-  fileBrowserPath.value = path
-}
+async function handleOpenFile(item) {
+  const provider = fileProviders.value.find((candidate) =>
+    candidate.id === item.providerId && (!item.providerKey || item.providerKey === candidate.key))
+  const local = isLocalFileProvider(provider)
+  if (!provider || (local && item.sessionId !== fileBrowserSessionId.value)) return
 
-function handleOpenFile(item) {
-  if (fileEditorDirty.value && !settingsStore.fileAutoSave && !window.confirm(t('fileEditor.discardConfirm'))) {
-    return
-  }
-  activeFileItem.value = item
-  fileEditorDirty.value = false
+  const version = ++fileOpenVersion
+  const previous = activeFileItem.value
+  if (previous && previous.providerId === item.providerId && previous.providerKey === item.providerKey &&
+      previous.path === item.path && (!local || previous.sessionId === item.sessionId)) return
+
+  if (fileEditorRef.value && !(await fileEditorRef.value.confirmLeave())) return
+  if (version === fileOpenVersion) activeFileItem.value = item
 }
 
 function closeFileEditor() {
+  fileOpenVersion++
   activeFileItem.value = null
-  fileEditorDirty.value = false
 }
 
 function togglePluginPanel(panel) {
@@ -461,19 +466,19 @@ function logout() {
         <FileBrowser
           v-if="showFileBrowser"
           :position="settingsStore.sidebarPosition"
-          :initialPath="fileBrowserPath"
+          :sessionId="fileBrowserSessionId"
+          :initialPath="fileBrowserInitialPath"
           :providers="fileProviders"
           :iconPack="activeIconPack"
           @close="closeFileBrowser"
           @open-file="handleOpenFile"
-          @path-change="handleFileBrowserPathChange"
         />
         <FileEditorPane
           v-if="activeFileItem"
+          ref="fileEditorRef"
           :item="activeFileItem"
           :position="settingsStore.sidebarPosition"
           @close="closeFileEditor"
-          @dirty-change="fileEditorDirty = $event"
         />
         <PluginPanelHost
           v-if="activePluginPanel"
@@ -583,10 +588,10 @@ function logout() {
       >
         <FileEditorPane
           v-if="activeFileItem"
+          ref="fileEditorRef"
           :item="activeFileItem"
           :position="settingsStore.sidebarPosition"
           @close="closeFileEditor"
-          @dirty-change="fileEditorDirty = $event"
         />
         <PluginPanelHost
           v-if="activePluginPanel"
@@ -597,12 +602,12 @@ function logout() {
         <FileBrowser
           v-if="showFileBrowser"
           :position="settingsStore.sidebarPosition"
-          :initialPath="fileBrowserPath"
+          :sessionId="fileBrowserSessionId"
+          :initialPath="fileBrowserInitialPath"
           :providers="fileProviders"
           :iconPack="activeIconPack"
           @close="closeFileBrowser"
           @open-file="handleOpenFile"
-          @path-change="handleFileBrowserPathChange"
         />
       </div>
     </div>

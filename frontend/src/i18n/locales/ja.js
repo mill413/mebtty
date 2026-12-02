@@ -82,6 +82,7 @@ export default {
     noIcons: 'アイコンが見つかりません'
   },
   fileBrowser: {
+    editPath: 'ディレクトリのパスを編集',
     explorer: 'エクスプローラー',
     upload: '選択したディレクトリにアップロード',
     newFolder: '選択したディレクトリに新しいフォルダ',
@@ -90,6 +91,15 @@ export default {
     loading: '読み込み中...',
     emptyDir: '空のディレクトリ',
     noProvider: '利用可能なファイルプロバイダーがありません',
+    noTerminal: 'ローカルファイルを参照するには、ターミナルを開くか選択してください。',
+    sessionInactive: 'このターミナルセッションは認証されていません。ローカルファイルを参照するには、認証済みのターミナルを開いてください。',
+    goToRoot: 'ファイルのルートディレクトリへ移動（{path}）',
+    startingDirectory: '開始ディレクトリ',
+    browseFailed: '{path} を開けませんでした',
+    showingFallback: '{path} を開けなかったため、代わりに {fallback} を表示しています',
+    inaccessibleItem: '{path} にアクセスできません',
+    failedUpload: '{name} をアップロードできませんでした',
+    failedDownload: '{name} をダウンロードできませんでした',
     download: 'ダウンロード',
     newFolderHere: 'ここに新しいフォルダ',
     rename: '名前を変更',
