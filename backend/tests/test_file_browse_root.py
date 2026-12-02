@@ -85,6 +85,7 @@ class FileIdentityTest(unittest.IsolatedAsyncioTestCase):
         ):
             result = await router.create_browse_download_ticket(payload, user, self.db)
             worker.assert_awaited_once_with(self.identity, "stat", payload.path, session_id="session")
+        self.assertEqual(result["url"], "/api/files/" + result["relative_url"])
         token = result["url"].split("?token=", 1)[1]
         claims = decode_token(token)
         self.assertEqual(claims["type"], "file_download")

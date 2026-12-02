@@ -67,8 +67,9 @@ export function createLocalFileProvider(api) {
       return data
     },
     async downloadUrl({ path, sessionId }) {
-      const { data } = await api.post('/api/files/download-browse-ticket', { ...sessionParams(sessionId), path })
-      return data.url
+      const { data, request } = await api.post('/api/files/download-browse-ticket', { ...sessionParams(sessionId), path })
+      // Resolve against the public API endpoint, including any reverse proxy prefix.
+      return data.relative_url ? new URL(data.relative_url, request.responseURL).href : data.url
     }
   }
 }

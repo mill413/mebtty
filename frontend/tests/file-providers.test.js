@@ -57,6 +57,21 @@ test('each built-in file request carries its terminal session in the required fo
   ])
 })
 
+test('preview and download links stay beside the public ticket endpoint', async () => {
+  for (const prefix of ['', '/mebtty', '/apps/terminal']) {
+    const base = `https://example.test${prefix}/api/files/`
+    const relativeUrl = 'download-browse?token=signed.ticket'
+    const provider = createLocalFileProvider({
+      post: async () => ({
+        data: { relative_url: relativeUrl, url: '/api/files/' + relativeUrl },
+        request: { responseURL: base + 'download-browse-ticket' }
+      })
+    })
+    const url = await fileDownloadUrl(provider, { path: '/images/drawer.png' }, sessionId)
+    assert.equal(url, base + relativeUrl)
+  }
+})
+
 test('built-in file requests do not fall back to an unscoped API call', async () => {
   const { api, calls } = stubApi()
   const local = createLocalFileProvider(api)

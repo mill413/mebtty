@@ -231,7 +231,8 @@ async def create_browse_download_ticket(
     identity = await _require_terminal_identity(db, current_user.id, body.session_id)
     await run_file_operation(identity, "stat", body.path, session_id=body.session_id)
     token = create_file_download_token(current_user.id, body.session_id, identity.generation, body.path)
-    return {"url": "/api/files/download-browse?" + urlencode({"token": token})}
+    relative_url = "download-browse?" + urlencode({"token": token})
+    return {"url": "/api/files/" + relative_url, "relative_url": relative_url}
 
 
 class _FileDownload(Response):
