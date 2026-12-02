@@ -330,11 +330,6 @@ function handleDblClick(item) {
   }
 }
 
-function clickBreadcrumb(path) {
-  selectedItem.value = null
-  loadDirectory(path)
-}
-
 // --- File operations ---
 function downloadFile(item) {
   if (!activeProvider.value?.downloadUrl) return
@@ -628,7 +623,7 @@ function getIndentStyle(depth) {
 
     <!-- Breadcrumb navigation -->
     <div class="fb-breadcrumb">
-      <span class="fb-bc-home" @click="clickBreadcrumb('/')" title="/">
+      <span class="fb-bc-home" @click="loadDirectory('/')" title="/">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="fb-bc-icon">
           <path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
           <polyline points="9 22 9 12 15 12 15 22"/>
@@ -639,7 +634,7 @@ function getIndentStyle(depth) {
         <span
           class="fb-bc-segment"
           :class="{ active: seg.path === currentPath }"
-          @click="clickBreadcrumb(seg.path)"
+          @click="loadDirectory(seg.path)"
         >{{ seg.label }}</span>
         <span v-if="i < breadcrumbSegments.length - 1" class="fb-bc-sep">/</span>
       </template>
