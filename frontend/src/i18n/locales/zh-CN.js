@@ -42,6 +42,16 @@ export default {
     confirmDelete: '确定要删除此会话吗？'
   },
   terminal: {
+    splitRight: '向右分屏',
+    splitDown: '向下分屏',
+    zoomPane: '放大窗格',
+    restorePane: '恢复分屏',
+    closePane: '关闭窗格并结束会话',
+    resizePane: '调整窗格大小',
+    closeGroup: '关闭此标签页并结束其中的 {count} 个终端会话？',
+    splitLogin: '请重新登录本地用户以分屏',
+    splitFailed: '分屏失败，请检查终端连接后重试',
+    closeFailed: '无法关闭终端，请重试',
     noActive: '没有活动的终端',
     noActiveDesc: '创建一个新的终端会话以开始',
     newTerminal: '新建终端',

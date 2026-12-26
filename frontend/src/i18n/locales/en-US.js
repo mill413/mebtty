@@ -42,6 +42,16 @@ export default {
     confirmDelete: 'Delete this session?'
   },
   terminal: {
+    splitRight: 'Split right',
+    splitDown: 'Split down',
+    zoomPane: 'Maximize pane',
+    restorePane: 'Restore panes',
+    closePane: 'Close pane and end session',
+    resizePane: 'Resize panes',
+    closeGroup: 'Close this tab and end all {count} terminal sessions?',
+    splitLogin: 'Sign in to the local account again to split',
+    splitFailed: 'Could not split. Check the terminal connection and try again.',
+    closeFailed: 'Could not close the terminal. Try again.',
     noActive: 'No Active Terminal',
     noActiveDesc: 'Create a new terminal session to get started',
     newTerminal: 'New Terminal',

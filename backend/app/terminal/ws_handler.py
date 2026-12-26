@@ -110,6 +110,14 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str, ticket: str 
                 await task
             except asyncio.CancelledError:
                 pass
+        # A shell exit is final. A transport disconnect must still be recoverable.
+        if (
+            writer_task not in done
+            and not runtime.is_alive
+            and await manager.get_runtime(session_id) is runtime
+        ):
+            await websocket.send_bytes(encode_packet(OPCODE_CLOSE, b""))
+            await websocket.close()
         # Re-raise exceptions from completed tasks
         for task in done:
             if task.exception() and not isinstance(
@@ -128,22 +136,17 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str, ticket: str 
                 except asyncio.CancelledError:
                     pass
 
-        # Mark session as detached — do NOT destroy runtime (for session recovery)
-        logger.info(
-            "WebSocket disconnected for session '%s', runtime preserved for recovery",
-            session_id,
-        )
+        # Explicitly closed panes are already removed by the DELETE handler.
+        if await manager.get_runtime(session_id) is runtime:
+            try:
+                from app.session.service import SessionService
 
-        # Update session status to DETACHED
-        try:
-            from app.session.service import SessionService
-
-            async with async_session_factory() as db:
-                await SessionService.update_session_status(db, session_id, "detached")
-                await db.commit()
-                logger.info("Session '%s' marked as DETACHED", session_id)
-        except Exception:
-            logger.warning("Failed to update session '%s' status to DETACHED", session_id, exc_info=True)
+                async with async_session_factory() as db:
+                    await SessionService.update_session_status(db, session_id, "detached")
+                    await db.commit()
+                    logger.info("Session '%s' marked as DETACHED", session_id)
+            except Exception:
+                logger.warning("Failed to update session '%s' status to DETACHED", session_id, exc_info=True)
 
 
 async def _runtime_reader(websocket: WebSocket, runtime, session_id: str) -> None:

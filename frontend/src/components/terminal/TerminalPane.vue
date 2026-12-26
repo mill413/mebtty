@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onMounted, onUnmounted, onActivated } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import { ImageAddon } from 'xterm-addon-image'
@@ -16,13 +16,15 @@ import {
 } from '../../utils/terminal-keys.js'
 
 const props = defineProps({
+  active: Boolean,
+  mobileHost: HTMLElement,
   sessionId: {
     type: String,
     required: true
   }
 })
 
-const emit = defineEmits(['resize', 'connection-change', 'cwd-change', 'status-change'])
+const emit = defineEmits(['connection-change', 'cwd-change', 'status-change', 'exit'])
 
 const themeStore = useThemeStore()
 const terminalEl = ref(null)
@@ -146,23 +148,10 @@ onUnmounted(() => {
   cleanup()
 })
 
-onActivated(() => {
-  // Re-fit and re-focus the terminal when the tab becomes active again
-  if (terminal) {
-    requestAnimationFrame(() => {
-      try {
-        fitAddon.fit()
-        emit('resize', { cols: terminal.cols, rows: terminal.rows })
-        if (wsConnection) {
-          wsConnection.sendResize(terminal.cols, terminal.rows)
-        }
-      } catch {
-        // Ignore fit errors on reactivation
-      }
-      terminal.focus()
-    })
-  }
-})
+watch(() => props.active, (active) => {
+  if (active) focus()
+  else clearModifiers()
+}, { flush: 'post' })
 
 async function initTerminal() {
   if (document.fonts?.load) {
@@ -245,29 +234,10 @@ async function initTerminal() {
     if (e.shiftKey) copyOnSelectHandler()
   })
 
-  // Initial fit
-  requestAnimationFrame(() => {
-    fitAddon.fit()
-    emit('resize', { cols: terminal.cols, rows: terminal.rows })
-  })
-
-  // Setup resize observer
-  resizeObserver = new ResizeObserver(() => {
-    if (fitAddon) {
-      requestAnimationFrame(() => {
-        try {
-          fitAddon.fit()
-          emit('resize', { cols: terminal.cols, rows: terminal.rows })
-          if (wsConnection) {
-            wsConnection.sendResize(terminal.cols, terminal.rows)
-          }
-        } catch {
-          // Ignore fit errors during cleanup
-        }
-      })
-    }
-  })
+  fit()
+  resizeObserver = new ResizeObserver(fit)
   resizeObserver.observe(terminalEl.value)
+  terminal.onResize(({ cols, rows }) => wsConnection?.sendResize(cols, rows))
 
   // Connect WebSocket
   wsConnection = new TerminalWebSocket(props.sessionId, terminal, {
@@ -279,6 +249,7 @@ async function initTerminal() {
       // applications so they redraw without waiting for keyboard input.
       terminal.refresh(0, terminal.rows - 1)
     },
+    onExit: () => emit('exit'),
     onDisconnect: () => {
       emit('connection-change', 'disconnected')
     },
@@ -292,7 +263,7 @@ async function initTerminal() {
   })
   wsConnection.connect()
 
-  terminal.focus()
+  if (props.active) focus()
 }
 
 function cleanup() {
@@ -319,10 +290,8 @@ function focus() {
 }
 
 function fit() {
-  if (fitAddon) {
-    fitAddon.fit()
-    emit('resize', { cols: terminal.cols, rows: terminal.rows })
-  }
+  // Hidden tabs and zoomed-out siblings must keep their last PTY dimensions.
+  if (terminal && terminalEl.value?.clientWidth && terminalEl.value.clientHeight) fitAddon.fit()
 }
 
 function getTerminal() {
@@ -345,11 +314,13 @@ defineExpose({ focus, fit, getTerminal, openSearch, closeSearch })
 <template>
   <div class="terminal-pane">
     <div ref="terminalEl" class="terminal-container"></div>
-    <MobileKeyBar
-      :modifiers="modifiers"
-      @key="sendExtraKey"
-      @modifier="toggleModifier"
-    />
+    <Teleport v-if="active && mobileHost" :to="mobileHost">
+      <MobileKeyBar
+        :modifiers="modifiers"
+        @key="sendExtraKey"
+        @modifier="toggleModifier"
+      />
+    </Teleport>
   </div>
 </template>
 

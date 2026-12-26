@@ -42,6 +42,16 @@ export default {
     confirmDelete: 'このセッションを削除してもよろしいですか？'
   },
   terminal: {
+    splitRight: '右に分割',
+    splitDown: '下に分割',
+    zoomPane: 'ペインを最大化',
+    restorePane: '分割表示に戻す',
+    closePane: 'ペインを閉じてセッションを終了',
+    resizePane: 'ペインのサイズを変更',
+    closeGroup: 'このタブを閉じて {count} 件のセッションをすべて終了しますか？',
+    splitLogin: '分割するにはローカルユーザーで再度ログインしてください',
+    splitFailed: '分割できません。端末の接続を確認して再試行してください。',
+    closeFailed: '端末を閉じられません。再試行してください。',
     noActive: 'アクティブなターミナルがありません',
     noActiveDesc: '新しいターミナルセッションを作成して開始します',
     newTerminal: '新しいターミナル',

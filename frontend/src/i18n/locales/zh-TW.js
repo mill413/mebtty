@@ -42,6 +42,16 @@ export default {
     confirmDelete: '確定要刪除此工作階段嗎？'
   },
   terminal: {
+    splitRight: '向右分割',
+    splitDown: '向下分割',
+    zoomPane: '放大窗格',
+    restorePane: '還原分割畫面',
+    closePane: '關閉窗格並結束工作階段',
+    resizePane: '調整窗格大小',
+    closeGroup: '關閉此分頁並結束其中的 {count} 個終端機工作階段？',
+    splitLogin: '請重新登入本機使用者以分割畫面',
+    splitFailed: '分割失敗，請檢查終端機連線後重試',
+    closeFailed: '無法關閉終端機，請重試',
     noActive: '沒有活動的終端機',
     noActiveDesc: '建立一個新的終端機工作階段以開始',
     newTerminal: '新建終端機',

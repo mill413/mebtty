@@ -1,8 +1,42 @@
 import { defineStore } from 'pinia'
 import api from '../services/api'
 import router from '../router'
+import { paneIds, removePane, splitPane } from '../utils/pane-layout.js'
 
 let tabIdCounter = 0
+
+function paneFromSession(data) {
+  return {
+    shell: data.shell || '/bin/bash',
+    cwd: data.cwd || '',
+    localUser: data.local_user || data.username || '',
+    username: data.username || '',
+    processName: data.process || '',
+    status: 'running',
+    connection: 'disconnected'
+  }
+}
+
+function terminalTab(data) {
+  return {
+    id: ++tabIdCounter,
+    title: data.title || `Session ${data.id}`,
+    iconOverride: null,
+    sessionId: data.id,
+    layout: data.id,
+    panes: { [data.id]: paneFromSession(data) },
+    // Preserve the tab API for the tab strip, file browser and plugins.
+    get shell() { return this.panes[this.sessionId].shell },
+    get cwd() { return this.panes[this.sessionId].cwd },
+    get username() { return this.panes[this.sessionId].username },
+    get processName() { return this.panes[this.sessionId].processName },
+    get status() { return this.panes[this.sessionId].status }
+  }
+}
+
+function tabPath(tab) {
+  return tab?.panes ? `/terminal/${tab.sessionId}` : '/terminal'
+}
 
 export const useTerminalStore = defineStore('terminal', {
   state: () => ({
@@ -13,107 +47,106 @@ export const useTerminalStore = defineStore('terminal', {
 
   getters: {
     activeTab: (state) => state.tabs.find((t) => t.id === state.activeTabId) || null,
-    activeSession: (state) => {
-      const tab = state.tabs.find((t) => t.id === state.activeTabId)
-      return tab ? tab.sessionId : null
-    },
-    settingsTab: (state) => state.tabs.find((t) => t.type === 'settings') || null
+    activeSession() { return this.activeTab?.sessionId || null },
+    settingsTab: (state) => state.tabs.find((t) => t.type === 'settings') || null,
+    tabForSession: (state) => (id) => state.tabs.find((t) => t.panes && Object.hasOwn(t.panes, id))
   },
 
   actions: {
-    async createSession(shell = '/bin/bash', localUser = '', localPassword = '') {
-      const shellName = shell.split('/').pop()
+    async createSession(shell = '/bin/bash', localUser = '', localPassword = '', split = null) {
       const { data } = await api.post('/api/sessions', {
-        title: `${shellName} session`,
+        title: `${shell.split('/').pop()} session`,
         shell,
         local_user: localUser,
         local_password: localPassword
       })
-      const tabId = ++tabIdCounter
-      this.tabs.push({
-        id: tabId,
-        title: data.title || `${shellName} #${this.tabs.length + 1}`,
-        sessionId: data.id,
-        shell: shell,
-        cwd: data.cwd || '',
-        username: data.username || '',
-        processName: data.process || '',
-        iconOverride: null,
-        status: 'running'
-      })
-      this.activeTabId = tabId
-      router.push(`/terminal/${data.id}`)
+      if (split) {
+        await this.attachSplit(split, data)
+      } else {
+        this.addTabForSession(data.id, data.title, data.shell, data.cwd, data.username)
+        router.push(tabPath(this.activeTab))
+      }
       return data
     },
 
-    openSettingsTab() {
-      const existing = this.tabs.find((t) => t.type === 'settings')
-      if (existing) {
-        this.activeTabId = existing.id
-        router.push('/terminal')
-        return
-      }
-      const tabId = ++tabIdCounter
-      this.tabs.push({
-        id: tabId,
-        title: 'Settings',
-        sessionId: '__settings__',
-        shell: '',
-        status: '',
-        type: 'settings'
-      })
-      this.activeTabId = tabId
-      router.push('/terminal')
+    async splitSession(target) {
+      const { data } = await api.post(`/api/sessions/${target.id}/split`)
+      await this.attachSplit(target, data)
     },
 
-    closeTab(tabId) {
-      const idx = this.tabs.findIndex((t) => t.id === tabId)
-      if (idx === -1) return
-
-      const closedTab = this.tabs[idx]
-
-      // Delete the session on backend for terminal tabs (not settings)
-      if (closedTab.type !== 'settings') {
-        api.delete(`/api/sessions/${closedTab.sessionId}`).catch(() => {})
-        this.sessions = this.sessions.filter((s) => s.id !== closedTab.sessionId)
+    async attachSplit({ id, direction }, data) {
+      const tab = this.tabForSession(id)
+      if (!tab) {
+        // The source was closed while its new PTY was starting.
+        await api.delete(`/api/sessions/${data.id}`)
+        return
       }
+      tab.panes[data.id] = paneFromSession(data)
+      tab.layout = splitPane(tab.layout, id, data.id, direction)
+      if (tab.sessionId === id) {
+        tab.sessionId = data.id
+        if (tab.id === this.activeTabId) router.replace(tabPath(tab))
+      }
+    },
 
+    focusPane(id, navigate = true) {
+      const tab = this.tabForSession(id)
+      if (!tab) return
+      tab.sessionId = id
+      this.activeTabId = tab.id
+      if (navigate) router.replace(tabPath(tab))
+    },
+
+    openSettingsTab() {
+      if (!this.settingsTab) {
+        this.tabs.push({
+          id: ++tabIdCounter, title: 'Settings', sessionId: '__settings__',
+          shell: '', status: '', type: 'settings'
+        })
+      }
+      this.switchTab(this.settingsTab.id)
+    },
+
+    removeTab(tab) {
+      const idx = this.tabs.indexOf(tab)
+      if (idx < 0) return
       this.tabs.splice(idx, 1)
-
-      if (this.activeTabId === tabId) {
-        if (this.tabs.length > 0) {
-          const newIdx = Math.min(idx, this.tabs.length - 1)
-          this.activeTabId = this.tabs[newIdx].id
-          const nextTab = this.tabs[newIdx]
-          if (nextTab.type === 'settings') {
-            router.push('/terminal')
-          } else {
-            router.push(`/terminal/${nextTab.sessionId}`)
-          }
-        } else {
-          this.activeTabId = null
-          router.push('/terminal')
-        }
+      if (this.activeTabId === tab.id) {
+        this.activeTabId = (this.tabs[idx] || this.tabs.at(-1))?.id ?? null
       }
+    },
+
+    async closeTab(tabId) {
+      const tab = this.tabs.find((t) => t.id === tabId)
+      if (!tab) return
+      if (tab.type === 'settings') {
+        this.removeTab(tab)
+        router.replace(tabPath(this.activeTab))
+        return
+      }
+      const ids = paneIds(tab.layout)
+      const results = await Promise.allSettled(ids.map((id) => this.deleteSession(id)))
+      if (ids.includes(router.currentRoute.value.params.sessionId)) router.replace(tabPath(this.activeTab))
+      const failed = results.find((result) => result.status === 'rejected')
+      if (failed) throw failed.reason
+    },
+
+    async closePane(id) {
+      await this.deleteSession(id)
+      if (router.currentRoute.value.params.sessionId === id) router.replace(tabPath(this.activeTab))
     },
 
     switchTab(tabId) {
       const tab = this.tabs.find((t) => t.id === tabId)
       if (tab) {
         this.activeTabId = tabId
-        if (tab.type === 'settings') {
-          router.push('/terminal')
-        } else {
-          router.push(`/terminal/${tab.sessionId}`)
-        }
+        router.push(tabPath(tab))
       }
     },
 
     renameTab(tabId, newTitle) {
       const tab = this.tabs.find((t) => t.id === tabId)
-      if (tab) {
-        tab.title = newTitle
-      }
+      if (tab) tab.title = newTitle
     },
 
     reorderTabs(fromIndex, toIndex) {
@@ -122,53 +155,35 @@ export const useTerminalStore = defineStore('terminal', {
     },
 
     addTabForSession(sessionId, title, shell, cwd = '', username = '') {
-      const existing = this.tabs.find((t) => t.sessionId === sessionId)
+      const existing = this.tabForSession(sessionId)
       if (existing) {
-        this.activeTabId = existing.id
+        this.focusPane(sessionId, false)
         return existing
       }
-      const tabId = ++tabIdCounter
-      this.tabs.push({
-        id: tabId,
-        title: title || `Session ${sessionId}`,
-        sessionId,
-        shell: shell || '/bin/bash',
-        cwd,
-        username,
-        processName: '',
-        iconOverride: null,
-        status: 'running'
-      })
-      this.activeTabId = tabId
-      return this.tabs[this.tabs.length - 1]
+      const tab = terminalTab({ id: sessionId, title, shell, cwd, username })
+      this.tabs.push(tab)
+      this.activeTabId = tab.id
+      return this.activeTab
     },
 
     updateTabStatus(sessionId, status) {
-      const tab = this.tabs.find((t) => t.sessionId === sessionId)
-      if (tab) tab.status = status
+      const tab = this.tabForSession(sessionId)
+      if (tab) tab.panes[sessionId].status = status
     },
 
     updateTabCwd(sessionId, cwd) {
-      const tab = this.tabs.find((t) => t.sessionId === sessionId)
-      if (tab) tab.cwd = cwd
-
-      const session = this.sessions.find((s) => s.id === sessionId)
-      if (session) session.cwd = cwd
+      this.updateTabRuntimeStatus(sessionId, { cwd })
     },
 
     updateTabRuntimeStatus(sessionId, status = {}) {
-      const tab = this.tabs.find((t) => t.sessionId === sessionId)
-      if (tab) {
-        if (typeof status.cwd === 'string' && status.cwd) tab.cwd = status.cwd
-        if (typeof status.username === 'string' && status.username) tab.username = status.username
-        if (typeof status.process === 'string') tab.processName = status.process
-      }
-
+      const pane = this.tabForSession(sessionId)?.panes[sessionId]
       const session = this.sessions.find((s) => s.id === sessionId)
-      if (session) {
-        if (typeof status.cwd === 'string' && status.cwd) session.cwd = status.cwd
-        if (typeof status.username === 'string' && status.username) session.username = status.username
+      for (const target of [pane, session]) {
+        if (!target) continue
+        if (typeof status.cwd === 'string' && status.cwd) target.cwd = status.cwd
+        if (typeof status.username === 'string' && status.username) target.username = status.username
       }
+      if (pane && typeof status.process === 'string') pane.processName = status.process
     },
 
     setTabIcon(tabId, icon) {
@@ -185,27 +200,48 @@ export const useTerminalStore = defineStore('terminal', {
       }
     },
 
-    async reconnectSession(sessionId) {
+    async reconnectSession(sessionId, layout = null) {
       const { data } = await api.post(`/api/sessions/${sessionId}/reconnect`)
-      this.addTabForSession(data.id, data.title, data.shell, data.cwd || '', data.username || '')
-      router.push(`/terminal/${data.id}`)
+      // Reattach the other panes too, so the backend marks them running
+      // and prepares their PTYs before their WebSockets open.
+      const siblings = paneIds(layout).filter((id) =>
+        id !== data.id && this.sessions.some((s) => s.id === id) && !this.tabForSession(id))
+      const results = await Promise.allSettled(siblings.map((id) =>
+        api.post(`/api/sessions/${id}/reconnect`)))
+      const tab = this.addTabForSession(data.id, data.title, data.shell, data.cwd, data.username)
+      if (layout) {
+        for (const result of results) {
+          if (result.status !== 'fulfilled') continue
+          const session = result.value.data
+          tab.panes[session.id] = paneFromSession(session)
+        }
+        for (const id of paneIds(layout)) {
+          if (!Object.hasOwn(tab.panes, id)) layout = removePane(layout, id)
+        }
+        tab.layout = layout
+      }
+      router.push(tabPath(tab))
       return data
     },
 
     async deleteSession(sessionId) {
-      await api.delete(`/api/sessions/${sessionId}`)
-      // Remove tab without navigating (closeTab triggers router.push)
-      const tab = this.tabs.find((t) => t.sessionId === sessionId)
+      try {
+        await api.delete(`/api/sessions/${sessionId}`)
+      } catch (err) {
+        if (err.response?.status !== 404) throw err
+      }
+      // HomeView also deletes sessions without navigating away.
+      const tab = this.tabForSession(sessionId)
       if (tab) {
-        const idx = this.tabs.findIndex((t) => t.id === tab.id)
-        this.tabs.splice(idx, 1)
-        if (this.activeTabId === tab.id) {
-          if (this.tabs.length > 0) {
-            const newIdx = Math.min(idx, this.tabs.length - 1)
-            this.activeTabId = this.tabs[newIdx].id
-          } else {
-            this.activeTabId = null
-          }
+        const layout = removePane(tab.layout, sessionId)
+        if (layout) {
+          const ids = paneIds(tab.layout)
+          const index = ids.indexOf(sessionId)
+          if (tab.sessionId === sessionId) tab.sessionId = ids[index + 1] || ids[index - 1]
+          tab.layout = layout
+          delete tab.panes[sessionId]
+        } else {
+          this.removeTab(tab)
         }
       }
       this.sessions = this.sessions.filter((s) => s.id !== sessionId)

@@ -49,6 +49,20 @@ Deploy with a single script or Docker — and access your server from anywhere.
 - **Live Working Directory Titles** — `{cwd}` follows the active shell directory and displays compact names (`~` for home, last directory otherwise)
 - **Dynamic Browser Title** — Window title updates to reflect the active session
 
+### Split terminals
+
+Use **Split right** or **Split down** in the toolbar to divide the focused pane. Repeat to nest splits. Each pane has an independent terminal session. One-click splits use the original local account, shell and current directory. Root sessions and sessions without a valid local login require fresh credentials.
+
+| Action | Shortcut or gesture |
+| --- | --- |
+| Split right | `Ctrl+Shift+5` |
+| Split down | `Ctrl+Shift+'` |
+| Focus another pane | Click it or press `Ctrl+Shift+Arrow` |
+| Maximize or restore | Double-click the pane title or press `Ctrl+Shift+Enter` |
+| Resize | Drag a divider or double-click it to reset the split |
+
+Reloading the current terminal page restores the surviving panes and their proportions in that browser tab. In a split, use the pane’s × button or run `exit` in its shell to end just that session. Closing the whole split tab asks for confirmation and ends all its sessions.
+
 ### File Browser
 
 - **Sidebar Explorer** — Toggleable, resizable sidebar with directory tree view and breadcrumb navigation
@@ -338,6 +352,7 @@ mebtty/
 │   │   │   │   └── SplitPane.vue
 │   │   │   ├── terminal/        #   Terminal-specific components
 │   │   │   │   ├── TerminalPane.vue   # xterm.js wrapper
+│   │   │   │   ├── TerminalWorkspace.vue  # Pane layout and focus
 │   │   │   │   ├── TerminalTabs.vue   # Multi-tab UI
 │   │   │   │   ├── FileBrowser.vue    # Sidebar file explorer
 │   │   │   │   └── FileEditorPane.vue # File preview and text editor
@@ -424,6 +439,7 @@ The terminal uses a custom binary protocol for efficiency:
 | GET    | `/api/sessions/shells`         | List available shells            |
 | GET    | `/api/sessions/{id}`           | Get a specific session           |
 | POST   | `/api/sessions/{id}/reconnect` | Reconnect to an existing session |
+| POST   | `/api/sessions/{id}/split`      | Split an authenticated terminal into a new session |
 | DELETE | `/api/sessions/{id}`           | Delete a session                 |
 
 ### Terminal

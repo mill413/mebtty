@@ -44,6 +44,7 @@ class HostRuntime(Runtime):
         self._master_fd: int | None = None
         self._pid: int | None = None
         self._username: str | None = None
+        self.shell = ""
         self.file_identity: TerminalFileIdentity | None = None
         self._alive: bool = False
         self._read_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -58,6 +59,7 @@ class HostRuntime(Runtime):
         env: dict | None = None,
         local_user: LocalUser | None = None,
         allow_files: bool = False,
+        expected_groups: tuple[int, ...] | None = None,
     ) -> None:
         if self._alive:
             raise RuntimeError("Runtime is already running")
@@ -89,6 +91,10 @@ class HostRuntime(Runtime):
         self._username = username
         self.file_identity = None
         groups = tuple(os.getgrouplist(username, gid)) if needs_user_switch else tuple(os.getgroups())
+
+        # A split must not pick up new privileges or retain revoked group access.
+        if expected_groups is not None and set(groups) != set(expected_groups):
+            raise PermissionError("Local group membership changed")
 
         child_env = os.environ.copy()
         child_env.update({
@@ -180,6 +186,8 @@ class HostRuntime(Runtime):
         finally:
             os.close(status_r)
 
+        # A relative executable must keep pointing at the original shell after cd.
+        self.shell = os.path.join(os.path.abspath(effective_cwd), shell)
         self._pid = pid
         self._master_fd = master_fd
         self._alive = True
@@ -206,7 +214,9 @@ class HostRuntime(Runtime):
         )
 
     async def stop(self) -> None:
-        if not self._alive:
+        # EOF marks the runtime dead before a pane closes. Its PTY and child
+        # process still need cleanup even after a normal shell exit.
+        if self._master_fd is None and self._pid is None:
             return
 
         self._alive = False
@@ -227,27 +237,17 @@ class HostRuntime(Runtime):
             except asyncio.CancelledError:
                 pass
 
-        # Signal the process
-        if self._pid:
-            try:
-                os.kill(self._pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-
-            # Give it a moment to terminate gracefully
-            try:
-                await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: os.waitpid(self._pid, os.WNOHANG)
-                )
-            except ChildProcessError:
-                pass
-
-            # Force kill if still alive
-            try:
-                os.kill(self._pid, signal.SIGKILL)
-                os.waitpid(self._pid, 0)
-            except (ProcessLookupError, ChildProcessError):
-                pass
+        # is_alive may already have reaped the child. Never signal a PID
+        # after waitpid has released it for another process to reuse.
+        pid = self._pid
+        if pid is not None:
+            with suppress(ChildProcessError, ProcessLookupError):
+                if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                    os.kill(pid, signal.SIGTERM)
+                    exited, _ = await asyncio.to_thread(os.waitpid, pid, os.WNOHANG)
+                    if not exited:
+                        os.kill(pid, signal.SIGKILL)
+                        await asyncio.to_thread(os.waitpid, pid, 0)
 
         # Close the file descriptor
         if self._master_fd is not None:

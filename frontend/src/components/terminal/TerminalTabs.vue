@@ -634,6 +634,11 @@ onUnmounted(() => {
   color: var(--text);
 }
 
+@media (max-width: 640px) {
+  .tabs-scroll { padding-left: 4px; }
+  .tab { min-width: 84px; max-width: 112px; padding: 0 6px; gap: 3px; }
+}
+
 .tab-context-menu {
   position: fixed;
   min-width: 176px;
