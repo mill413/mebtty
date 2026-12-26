@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app.terminal.host_runtime import HostRuntime
 
@@ -17,6 +18,29 @@ class TerminalRuntimeReconnectTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await reader.aclose()
         return bytes(output)
+
+    async def test_bundled_server_restores_library_path_for_host_shells(self):
+        for original in (None, "/opt/host/lib"):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as directory:
+                shell = Path(directory) / "show-library-path"
+                shell.write_text(
+                    "#!/bin/sh\n"
+                    'echo "${LD_LIBRARY_PATH-unset}|${LD_LIBRARY_PATH_ORIG-unset}|done"\n'
+                )
+                shell.chmod(0o700)
+                runtime = HostRuntime()
+                self.addAsyncCleanup(runtime.stop)
+                with (
+                    patch("sys._MEIPASS", "/tmp/bundle", create=True),
+                    patch.dict(os.environ, LD_LIBRARY_PATH="/tmp/bundle"),
+                ):
+                    os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+                    if original is not None:
+                        os.environ["LD_LIBRARY_PATH_ORIG"] = original
+                    await runtime.start(str(shell), cwd=directory)
+                    self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/tmp/bundle")
+                output = await self._read_until(runtime, b"done")
+                self.assertEqual(output.decode().strip(), f"{original or 'unset'}|unset|done")
 
     async def test_failed_exec_does_not_publish_a_runtime(self):
         runtime = HostRuntime()

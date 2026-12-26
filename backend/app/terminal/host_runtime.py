@@ -7,6 +7,7 @@ import pwd
 import pty
 import signal
 import struct
+import sys
 
 import termios
 from contextlib import suppress
@@ -98,6 +99,14 @@ class HostRuntime(Runtime):
 
         # Preserve inherited locale settings so shell startup files can customize them.
         child_env = os.environ.copy()
+        if hasattr(sys, "_MEIPASS"):
+            # PyInstaller prepends its private libraries for the server. Host
+            # shells must load their own readline, ncurses and other libraries.
+            original_path = child_env.pop("LD_LIBRARY_PATH_ORIG", None)
+            if original_path is None:
+                child_env.pop("LD_LIBRARY_PATH", None)
+            else:
+                child_env["LD_LIBRARY_PATH"] = original_path
         child_env.update({
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
