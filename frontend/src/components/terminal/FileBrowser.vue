@@ -193,8 +193,9 @@ function submitPath(event) {
   const path = event.target.value
   editingPath.value = false
   if (!path || path === currentPath.value) return
+  const fromHome = localProviderActive.value && (path === '~' || path.startsWith('~/'))
   const base = currentPath.value.replace(/\/$/, '')
-  loadDirectory(path.startsWith('/') ? path : `${base}/${path}`)
+  loadDirectory(path.startsWith('/') || fromHome ? path : `${base}/${path}`)
 }
 
 // --- Directory loading ---

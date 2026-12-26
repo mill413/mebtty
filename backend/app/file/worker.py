@@ -664,6 +664,8 @@ def _run(request, source, wire):
         raise _RequestError(400, "Invalid file operation")
     raw_path = _path_string(request.get("path"))
     with _filesystem(linux, request) as fs:
+        if op == "browse" and (raw_path == "~" or raw_path.startswith("~/")):
+            raw_path = fs.home + raw_path[1:]
         path = fs.path(raw_path, allow_empty=op in ("browse", "upload", "mkdir"))
         if op == "download":
             _download(fs, path, request, wire)

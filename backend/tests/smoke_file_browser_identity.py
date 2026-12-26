@@ -389,6 +389,16 @@ def run_browser(base, bounded, files):
             check_status(event.value, 200)
             expect(row("nested-marker.txt")).to_be_visible()
 
+            for path, target, marker in (("~", HOME, WORKSPACE.name),
+                                         ("~/workspace/nested/", nested, "nested-marker.txt")):
+                edit_button.click()
+                path_input.fill(path)
+                with page.expect_response(lambda r: response_is(r, browse_api, **scoped, path=path)) as event:
+                    path_input.press("Enter")
+                assert check_status(event.value, 200).json()["path"] == str(target)
+                expect(row(marker)).to_be_visible()
+            print("PASS: ~ and ~/ paths resolve from the terminal user's home")
+
             # Access denial must preserve the directory and selected file.
             row("nested-marker.txt").click()
             if bounded:

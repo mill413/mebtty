@@ -138,6 +138,17 @@ class FileWorkerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root["path"], "/")
         self.assertIsNone(root["parent"])
 
+    async def test_browse_tilde_uses_terminal_home_within_the_configured_root(self):
+        hidden = self.home / ".hidden"
+        hidden.mkdir(mode=0o755)
+        root = str(self.base)
+        for path, expected in (("~", self.home), ("~/", self.home), ("~//.hidden/", hidden)):
+            with self.subTest(path=path):
+                result = await self.operation("browse", path, root=root)
+                self.assertEqual(result["path"], str(expected))
+        await self.denied(403, "browse", "~/..", root=str(self.home))
+        await self.denied(403, "browse", "~", root=str(hidden))
+
     async def test_explicit_boundary_still_applies_to_every_operation(self):
         outside = self.base / "outside.txt"
         outside.write_text("outside", encoding="utf-8")
