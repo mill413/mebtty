@@ -2,7 +2,7 @@
 
 This directory contains the Arch User Repository package metadata for `mebtty`.
 
-`mebtty` installs the prebuilt Linux amd64 executable from GitHub Releases and a systemd service. The service runs as root so MebTTY can authenticate local users with PAM and drop terminal sessions to the selected user's uid/gid. Fresh installs do not enable or start the service automatically. Upgrades restart `mebtty.service` only when it is already running, so the active daemon switches to the newly installed binary.
+`mebtty` installs the prebuilt Linux amd64 executable from GitHub Releases and a systemd service. The service runs as root so MebTTY can authenticate local users with PAM and drop terminal sessions to the selected user's uid/gid. Fresh installs do not enable or start the service automatically. If MebTTY is running during an upgrade, wait until pacman or your AUR helper returns to the shell prompt, then run `sudo systemctl restart mebtty.service` to load the new version. Restarting closes active web terminals, including the one that launched the upgrade.
 
 Remote release sources that can change between versions, such as `mebtty.service`
 and `LICENSE`, must use versioned local source names in `PKGBUILD`. This prevents

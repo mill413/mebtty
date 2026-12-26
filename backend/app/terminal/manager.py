@@ -45,6 +45,7 @@ class RuntimeManager:
         cwd: str | None = None,
         local_user: LocalUser | None = None,
         allow_files: bool = False,
+        expected_groups: tuple[int, ...] | None = None,
     ) -> Runtime:
         if session_id in self._runtimes:
             existing = self._runtimes[session_id]
@@ -64,6 +65,7 @@ class RuntimeManager:
             cwd=cwd,
             local_user=local_user,
             allow_files=allow_files,
+            expected_groups=expected_groups,
         )
         self._runtimes[session_id] = runtime
         logger.info("Created runtime for session '%s'", session_id)

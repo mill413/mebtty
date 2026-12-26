@@ -1,11 +1,12 @@
 <script setup>
-import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTerminalStore } from '../stores/terminal'
 import { useAuthStore } from '../stores/auth'
 import { useSettingsStore } from '../stores/settings'
 import TerminalTabs from '../components/terminal/TerminalTabs.vue'
-import TerminalPane from '../components/terminal/TerminalPane.vue'
+import TerminalWorkspace from '../components/terminal/TerminalWorkspace.vue'
+import { readPaneLayout } from '../utils/pane-layout.js'
 import StatusBar from '../components/layout/StatusBar.vue'
 import { useI18n } from 'vue-i18n'
 import api from '../services/api'
@@ -30,9 +31,16 @@ const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 const pluginRuntime = usePluginRuntime()
 
-const terminalPaneRef = ref(null)
-const terminalDims = ref({ cols: 80, rows: 24 })
-const connectionStatus = ref('disconnected')
+const terminalTabs = computed(() => terminalStore.tabs.filter((tab) => tab.panes))
+const currentPane = computed(() => terminalStore.activeTab?.panes?.[terminalStore.activeSession])
+const splitting = ref(false)
+const splitTarget = ref(null)
+const splitError = ref('')
+const closing = new Set()
+const splitButtons = [
+  { direction: 'right', label: 'terminal.splitRight', shortcut: 'Ctrl+Shift+5' },
+  { direction: 'down', label: 'terminal.splitDown', shortcut: "Ctrl+Shift+'" }
+]
 const showFileBrowser = ref(false)
 const activeFileItem = ref(null)
 const fileEditorRef = ref(null)
@@ -154,32 +162,12 @@ onMounted(async () => {
     showUserMenu.value = false
   })
 
-  // If route has a sessionId, ensure there's a tab for it
-  if (route.params.sessionId) {
-    const sessionId = route.params.sessionId
-    const existing = terminalStore.tabs.find((t) => t.sessionId === sessionId)
-    if (!existing) {
-      // Reconnect to ensure runtime exists before opening WebSocket
-      try {
-        await terminalStore.reconnectSession(sessionId)
-      } catch {
-        // Fallback: if reconnect fails, still create tab (user can retry)
-        terminalStore.addTabForSession(sessionId, `Session ${sessionId}`)
-      }
-    } else {
-      terminalStore.activeTabId = existing.id
-    }
-  }
-  // Note: do NOT auto-restore all running sessions as tabs.
-  // Tabs are per-browser; users can manually reconnect from the session list.
+  await openRouteSession(route.params.sessionId)
 
   // Auto-open file browser if query param is set
   if (route.query.files === '1') {
     showFileBrowser.value = true
   }
-
-  await nextTick()
-  terminalPaneRef.value?.focus()
 })
 
 watch(
@@ -209,31 +197,109 @@ watch(
   { immediate: true }
 )
 
-watch(() => route.params.sessionId, async (newId) => {
-  if (newId) {
-    const existing = terminalStore.tabs.find((t) => t.sessionId === newId)
-    if (existing) {
-      terminalStore.activeTabId = existing.id
-    } else {
-      try {
-        await terminalStore.reconnectSession(newId)
-      } catch {
-        terminalStore.addTabForSession(newId, `Session ${newId}`)
-      }
-    }
+function layoutKey() {
+  return `mebtty.split.${authStore.user?.id}`
+}
+
+watch(() => terminalStore.activeTab?.layout, (layout) => {
+  if (!layout || !authStore.user) return
+  try {
+    if (typeof layout === 'string') sessionStorage.removeItem(layoutKey())
+    else sessionStorage.setItem(layoutKey(), JSON.stringify(layout))
+  } catch {
+    // Browser storage may be disabled.
   }
-})
+}, { deep: true })
+
+async function openRouteSession(id) {
+  if (!id) return
+  if (terminalStore.tabForSession(id)) {
+    terminalStore.focusPane(id, false)
+    return
+  }
+  let layout = null
+  try {
+    layout = readPaneLayout(sessionStorage.getItem(layoutKey()), id)
+  } catch {
+    // Reconnect just the URL session when storage is disabled.
+  }
+  try {
+    await terminalStore.reconnectSession(id, layout)
+  } catch (err) {
+    if ([403, 404].includes(err.response?.status)) goHome()
+    else terminalStore.addTabForSession(id, `Session ${id}`)
+  }
+}
+
+watch(() => route.params.sessionId, openRouteSession)
 
 function handleNewTerminal() {
+  splitTarget.value = null
+  createError.value = ''
   showShellDialog.value = true
+}
+
+function cancelDialog() {
+  if (creating.value) return
+  localPassword.value = ''
+  splitTarget.value = null
+  showShellDialog.value = false
+}
+
+async function handleSplit(direction) {
+  const id = terminalStore.activeSession
+  const pane = currentPane.value
+  if (!pane || splitting.value || closing.has(id) || showShellDialog.value) return
+  splitting.value = true
+  splitError.value = ''
+  try {
+    await terminalStore.splitSession({ id, direction })
+  } catch (err) {
+    if (err.response?.status === 409 && terminalStore.activeSession === id) {
+      splitTarget.value = { id, direction }
+      selectedShell.value = pane.shell
+      localUsername.value = pane.localUser
+      localPassword.value = ''
+      createError.value = ''
+      showShellDialog.value = true
+    } else {
+      splitError.value = t('terminal.splitFailed')
+    }
+  } finally {
+    splitting.value = false
+  }
 }
 
 function handleTabSwitch(tabId) {
   terminalStore.switchTab(tabId)
 }
 
-function handleTabClose(tabId) {
-  terminalStore.closeTab(tabId)
+async function handleTabClose(tabId) {
+  const tab = terminalStore.tabs.find((tab) => tab.id === tabId)
+  if (!tab) return
+  const ids = Object.keys(tab.panes || {})
+  if (ids.some((id) => closing.has(id))) return
+  if (ids.length > 1 && !window.confirm(t('terminal.closeGroup', { count: ids.length }))) return
+  ids.forEach((id) => closing.add(id))
+  try {
+    await terminalStore.closeTab(tabId)
+  } catch {
+    splitError.value = t('terminal.closeFailed')
+  } finally {
+    ids.forEach((id) => closing.delete(id))
+  }
+}
+
+async function handlePaneClose(id) {
+  if (closing.has(id)) return
+  closing.add(id)
+  try {
+    await terminalStore.closePane(id)
+  } catch {
+    splitError.value = t('terminal.closeFailed')
+  } finally {
+    closing.delete(id)
+  }
 }
 
 function handleTabRename(tabId, title) {
@@ -242,26 +308,6 @@ function handleTabRename(tabId, title) {
 
 function handleTabIconChange(tabId, icon) {
   terminalStore.setTabIcon(tabId, icon)
-}
-
-function handleResize(dims) {
-  terminalDims.value = dims
-}
-
-function handleConnectionChange(status) {
-  connectionStatus.value = status
-}
-
-function handleCwdChange({ sessionId, cwd }) {
-  if (sessionId && cwd) {
-    terminalStore.updateTabCwd(sessionId, cwd)
-  }
-}
-
-function handleRuntimeStatus(status) {
-  if (status.sessionId) {
-    terminalStore.updateTabRuntimeStatus(status.sessionId, status)
-  }
 }
 
 function toggleFileBrowser() {
@@ -325,15 +371,18 @@ function openSettings() {
 }
 
 async function createNewSession() {
+  if (creating.value || !localUsername.value.trim() || !localPassword.value) return
   createError.value = ''
   creating.value = true
   try {
     await terminalStore.createSession(
       selectedShell.value,
       localUsername.value.trim(),
-      localPassword.value
+      localPassword.value,
+      splitTarget.value
     )
     showShellDialog.value = false
+    splitTarget.value = null
     localPassword.value = ''
   } catch (err) {
     createError.value = err.response?.data?.detail || t('home.localLoginFailed')
@@ -349,6 +398,7 @@ function goHome() {
 }
 
 function logout() {
+  terminalStore.$reset()
   authStore.logout()
   router.push('/login')
 }
@@ -375,6 +425,23 @@ function logout() {
         />
       </div>
       <div class="header-right">
+        <template v-if="currentPane">
+          <button
+            v-for="button in splitButtons"
+            :key="button.direction"
+            class="toolbar-btn"
+            :data-split="button.direction"
+            :title="t(button.label) + ' (' + button.shortcut + ')'"
+            :aria-label="t(button.label)"
+            :disabled="splitting"
+            @click="handleSplit(button.direction)"
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="1.75" y="2.75" width="16.5" height="14.5" rx="1.5" />
+              <path :d="button.direction === 'right' ? 'M10 3v14' : 'M2 10h16'" />
+            </svg>
+          </button>
+        </template>
         <button
           class="toolbar-btn"
           :class="{ active: showFileBrowser }"
@@ -493,19 +560,18 @@ function logout() {
           v-if="isSettingsTab"
           :embedded="true"
         />
-        <!-- Terminal pane with KeepAlive caching to preserve scrollback on tab switch -->
-        <KeepAlive :max="10">
-          <TerminalPane
-            v-if="!isSettingsTab && terminalStore.activeTab"
-            ref="terminalPaneRef"
-            :sessionId="terminalStore.activeTab.sessionId"
-            :key="terminalStore.activeTab.sessionId"
-            @resize="handleResize"
-            @connection-change="handleConnectionChange"
-            @cwd-change="handleCwdChange"
-            @status-change="handleRuntimeStatus"
-          />
-        </KeepAlive>
+        <TerminalWorkspace
+          v-for="tab in terminalTabs"
+          :key="tab.id"
+          v-show="tab.id === terminalStore.activeTabId"
+          :active="tab.id === terminalStore.activeTabId"
+          :tab="tab"
+          @split="handleSplit"
+          @close="handlePaneClose"
+        />
+        <button v-if="splitError" role="alert" class="pane-error dialog-error" @click="splitError = ''">
+          {{ splitError }} ×
+        </button>
         <!-- Welcome / empty state -->
         <div v-if="!isSettingsTab && !terminalStore.activeTab" class="welcome-page">
           <div class="welcome-hero">
@@ -514,7 +580,7 @@ function logout() {
             </div>
             <h1>{{ t('terminal.welcome') }}, <span class="accent">{{ authStore.username }}</span></h1>
             <p class="text-subtext">{{ t('terminal.welcomeSubtitle') }}</p>
-            <button class="btn-new-terminal" @click="showShellDialog = true">
+            <button class="btn-new-terminal" @click="handleNewTerminal">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="12" y1="5" x2="12" y2="19" />
                 <line x1="5" y1="12" x2="19" y2="12" />
@@ -616,16 +682,16 @@ function logout() {
       v-if="settingsStore.statusBarVisible && terminalStore.activeTab && !isSettingsTab"
       :shell="terminalStore.activeTab?.shell || ''"
       :status="terminalStore.activeTab?.status || ''"
-      :connectionStatus="connectionStatus"
+      :connectionStatus="currentPane?.connection"
       :leftItems="settingsStore.statusBarLeftItems"
       :rightItems="settingsStore.statusBarRightItems"
     />
 
     <!-- Shell selector dialog -->
     <Teleport to="body">
-      <div v-if="showShellDialog" class="dialog-overlay" @click.self="showShellDialog = false">
+      <div v-if="showShellDialog" class="dialog-overlay" @click.self="cancelDialog" @keydown.esc="cancelDialog">
         <div class="dialog-card">
-          <h3>{{ t('home.newSession') }}</h3>
+          <h3>{{ splitTarget ? t('terminal.splitLogin') : t('home.newSession') }}</h3>
 
           <div class="form-group">
             <label>{{ t('home.shell') }}</label>
@@ -667,7 +733,7 @@ function logout() {
           <p v-if="createError" class="dialog-error">{{ createError }}</p>
 
           <div class="dialog-actions">
-            <button class="btn-secondary" @click="showShellDialog = false">{{ t('home.cancel') }}</button>
+            <button class="btn-secondary" @click="cancelDialog">{{ t('home.cancel') }}</button>
             <button class="btn-primary" @click="createNewSession" :disabled="creating || !localUsername || !localPassword">
               {{ creating ? t('home.creating') : t('home.create') }}
             </button>
@@ -762,6 +828,21 @@ function logout() {
   cursor: pointer;
 }
 
+.pane-error {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 10px;
+  background-color: var(--bg-deep);
+}
+
+@media (max-width: 640px) {
+  .header-brand { display: none; }
+  .header-left, .header-right { padding: 0 4px; gap: 2px; }
+  .username { max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+.toolbar-btn:disabled { opacity: 0.5; }
 .toolbar-btn:hover {
   background: var(--surface);
   color: var(--text);

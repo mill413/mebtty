@@ -22,7 +22,9 @@ from app.local_users import (
     authenticate_local_user,
     resolve_local_user,
 )
+from app.models import Session, generate_uuid
 from app.session.service import SessionService
+from app.terminal.host_runtime import HostRuntime
 from app.terminal.manager import RuntimeManager
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,10 @@ class SessionCreate(BaseModel):
     local_password: str | None = None
     cols: int = 80
     rows: int = 24
+
+
+class SessionSplit(BaseModel, extra="forbid"):
+    """A split never accepts client-provided credentials, commands or paths."""
 
 
 class SessionResponse(BaseModel):
@@ -166,6 +172,79 @@ async def create_session(
     # Refresh to get updated status
     session = await SessionService.get_session(db, session.id)
     return _session_to_response(session)
+
+
+def _split_login_required() -> HTTPException:
+    return HTTPException(status_code=409, detail="A fresh local login is required")
+
+
+@router.post("/{session_id}/split", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
+async def split_session(
+    session_id: str,
+    body: SessionSplit | None = None,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    source = await SessionService.get_session(db, session_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if source.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    # Only a live, PAM-authenticated runtime has a file identity. Never derive
+    # privileges from the stored username, a restarted PTY or a foreground sudo.
+    manager = RuntimeManager()
+    runtime = await manager.get_runtime(session_id)
+    identity = manager.file_identity(session_id)
+    if not isinstance(runtime, HostRuntime) or identity is None:
+        raise _split_login_required()
+    try:
+        user = resolve_local_user(source.local_user)
+    except ValueError:
+        raise _split_login_required() from None
+    if user != identity.user:
+        raise _split_login_required()
+
+    child = Session(
+        id=generate_uuid(),
+        user_id=current_user.id,
+        title=source.title,
+        shell=runtime.shell,
+        local_user=user.username,
+        cwd=runtime.current_cwd() or source.cwd or user.home,
+        cols=source.cols,
+        rows=source.rows,
+        status="running",
+    )
+    # Publish the row only after exec, so a failed split cannot be reconnected.
+    child_id = child.id
+    try:
+        new_runtime = await manager.create_runtime(
+            session_id=child_id,
+            shell=child.shell,
+            cols=child.cols,
+            rows=child.rows,
+            cwd=child.cwd,
+            local_user=user,
+            allow_files=True,
+            expected_groups=identity.groups,
+        )
+    except PermissionError as exc:
+        raise _split_login_required() from exc
+    except Exception as exc:
+        logger.exception("Failed to split session '%s'", session_id)
+        raise HTTPException(status_code=500, detail="Failed to start terminal") from exc
+
+    try:
+        if manager.file_identity(session_id) is not identity:
+            raise _split_login_required()
+        child.cwd = new_runtime.current_cwd() or child.cwd
+        db.add(child)
+        await db.commit()
+    except BaseException:
+        await manager.destroy_runtime(child_id)
+        raise
+    return _session_to_response(child)
 
 
 @router.get("/shells")

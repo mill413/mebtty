@@ -1,4 +1,5 @@
 import asyncio
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,21 @@ class TerminalRuntimeReconnectTest(unittest.IsolatedAsyncioTestCase):
                 await runtime.start(str(missing_shell))
         self.assertFalse(runtime.is_alive)
         self.assertIsNone(runtime.file_identity)
+
+    async def test_closing_a_pane_after_shell_exit_reaps_the_process_and_pty(self):
+        runtime = HostRuntime()
+        await runtime.start("/bin/sh")
+        self.addAsyncCleanup(runtime.stop)
+        pid = runtime._pid
+        await runtime.write(b"exit\n")
+        async with asyncio.timeout(3):
+            async for _ in runtime.read():
+                pass
+        self.assertFalse(runtime.is_alive)
+        await runtime.stop()
+        self.assertIsNone(runtime._master_fd)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
 
     async def test_output_is_buffered_without_a_websocket_reader(self):
         runtime = HostRuntime()

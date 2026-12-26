@@ -323,6 +323,34 @@ def run_browser(base, bounded, files):
             assert uid_marker.stat().st_uid == os.getuid()
             print(f"PASS: interactive PTY effective UID is {os.getuid()} (non-root)")
 
+            # A split has its own shell and file scope. Closing it must leave
+            # the authenticated parent and its original xterm instance intact.
+            original = page.locator(".xterm-helper-textarea").element_handle()
+            with page.expect_response(
+                lambda r: response_is(r, f"/api/sessions/{session_id}/split", "POST")
+            ) as event:
+                page.get_by_role("button", name="Split right").click()
+            child = check_status(event.value, 201).json()["id"]
+            assert child != session_id
+            page.wait_for_url(f"**/terminal/{child}")
+            expect(page.locator(".pane-slot")).to_have_count(2)
+            expect(page.locator(".status-dot.connected")).to_be_visible()
+            expect(page.locator(".current .xterm-helper-textarea")).to_be_focused()
+            with page.expect_response(
+                lambda r: response_is(r, browse_api, session_id=child)
+            ) as event:
+                page.locator('button[title="File Browser"]').click()
+            check_status(event.value, 200)
+            page.locator('button[title="File Browser"]').click()
+            page.locator(".current .xterm-helper-textarea").focus()
+            page.keyboard.type("exit")
+            page.keyboard.press("Enter")
+            page.wait_for_url(f"**/terminal/{session_id}")
+            expect(page.locator(".pane-slot")).to_have_count(1)
+            assert original.evaluate("el => el.isConnected && el === document.activeElement")
+            check_status(owner.request.get(f"/api/sessions/{child}", headers=owner_headers), 404)
+            print("PASS: split, independent file identity, shell exit and parent focus")
+
             scoped = {"session_id": session_id}
             with page.expect_response(lambda r: response_is(r, browse_api, **scoped)) as event:
                 page.locator('button[title="File Browser"]').click()
