@@ -53,6 +53,7 @@ function stopResize() {
 const currentPath = ref(null)          // null until a directory loads
 const editingPath = ref(false)
 const pathInput = ref(null)
+const treeElement = ref(null)
 const reportedRoot = ref(null)
 const browseRoot = computed(() => reportedRoot.value || '/')
 const tree = reactive([])
@@ -104,8 +105,10 @@ function isCurrentView(scope, version) {
   return isCurrentScope(scope) && version === viewVersion
 }
 
-function fetchDirectory(scope, path) {
-  return scope.provider.browse(fileProviderArgs(scope.provider, { path, showHidden: showHidden.value }, scope.sessionId))
+function fetchDirectory(scope, path, selectFile = false) {
+  const args = { path, showHidden: showHidden.value }
+  if (selectFile && scope.local) args.selectFile = true
+  return scope.provider.browse(fileProviderArgs(scope.provider, args, scope.sessionId))
 }
 
 function normalizeItems(data, scope) {
@@ -195,11 +198,11 @@ function submitPath(event) {
   if (!path || path === currentPath.value) return
   const fromHome = localProviderActive.value && (path === '~' || path.startsWith('~/'))
   const base = currentPath.value.replace(/\/$/, '')
-  loadDirectory(path.startsWith('/') || fromHome ? path : `${base}/${path}`)
+  loadDirectory(path.startsWith('/') || fromHome ? path : `${base}/${path}`, { selectFile: true })
 }
 
 // --- Directory loading ---
-async function loadDirectory(path, { useDefaultOnFailure = false, ignoreForbidden = false } = {}) {
+async function loadDirectory(path, { useDefaultOnFailure = false, ignoreForbidden = false, selectFile = false } = {}) {
   const scope = activeScope
   if (!isCurrentScope(scope)) return
   const version = ++viewVersion
@@ -212,7 +215,7 @@ async function loadDirectory(path, { useDefaultOnFailure = false, ignoreForbidde
   try {
     let data
     try {
-      data = await fetchDirectory(scope, requestedPath)
+      data = await fetchDirectory(scope, requestedPath, selectFile)
     } catch (err) {
       if (!isCurrentView(scope, version)) return
       const status = err.response?.status
@@ -230,6 +233,17 @@ async function loadDirectory(path, { useDefaultOnFailure = false, ignoreForbidde
       : (data.path ?? data.absolute_path ?? requestedPath)
     replaceTree(normalizeItems(data, scope))
     clearExpansion()
+    if (selectFile && scope.local && data.selected_path) {
+      const file = tree.find((item) => item.path === data.selected_path)
+      if (file) {
+        if (file.name.startsWith('.')) showHidden.value = true
+        handleClick(file)
+        await nextTick()
+        if (isCurrentView(scope, version)) {
+          treeElement.value?.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' })
+        }
+      }
+    }
     if (cwdError) reportError(scope, 'showingFallback', { path, fallback: currentPath.value }, cwdError)
   } catch (err) {
     if (isCurrentView(scope, version) && !(ignoreForbidden && err.response?.status === 403)) {
@@ -711,7 +725,7 @@ function getIndentStyle(depth) {
     <div v-if="notice" class="fb-notice" role="alert">{{ notice }}</div>
 
     <!-- Tree view -->
-    <div class="fb-tree" @click.self="selectedItem = null">
+    <div ref="treeElement" class="fb-tree" @click.self="selectedItem = null">
       <template v-for="item in getFlatList()" :key="item.path || item.name">
         <div
           v-if="!item.is_loading"

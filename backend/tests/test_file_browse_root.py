@@ -149,6 +149,26 @@ class FileWorkerTest(unittest.IsolatedAsyncioTestCase):
         await self.denied(403, "browse", "~/..", root=str(self.home))
         await self.denied(403, "browse", "~", root=str(hidden))
 
+    async def test_file_navigation_lists_parent_and_selects_only_readable_files(self):
+        folder = self.home / "project"
+        folder.mkdir(mode=0o755)
+        target = folder / ".notes"
+        target.write_text("notes", encoding="utf-8")
+        target.chmod(0o644)
+        root = str(self.home)
+        await self.denied(400, "browse", target, root=root)
+        listing = await self.operation("browse", "~/project/.notes", root=root, select_file=True)
+        self.assertEqual(listing["path"], str(folder))
+        self.assertEqual(listing["selected_path"], str(target))
+        self.assertEqual([entry["path"] for entry in listing["items"]], [str(target)])
+        directory = await self.operation("browse", folder, root=root, select_file=True)
+        self.assertNotIn("selected_path", directory)
+        self.assertEqual(directory["items"], [])
+        await self.denied(404, "browse", folder / "missing", root=root, select_file=True)
+        await self.denied(400, "browse", target / "child", root=root, select_file=True)
+        target.chmod(0)
+        await self.denied(403, "browse", target, root=root, select_file=True)
+
     async def test_explicit_boundary_still_applies_to_every_operation(self):
         outside = self.base / "outside.txt"
         outside.write_text("outside", encoding="utf-8")
@@ -157,6 +177,7 @@ class FileWorkerTest(unittest.IsolatedAsyncioTestCase):
         root = str(self.home)
         self.assertEqual((await self.operation("browse", "", root=root))["root"], root)
         await self.denied(403, "browse", "/", root=root)
+        await self.denied(403, "browse", alias, root=root, select_file=True)
         await self.denied(403, "read", outside, root=root)
         await self.denied(403, "read", alias, root=root)
         await self.denied(403, "delete", self.home, root=root)

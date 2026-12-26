@@ -141,11 +141,14 @@ async def browse_directory(
     session_id: str = Query(...),
     path: str = Query("", max_length=4096),
     show_hidden: bool = Query(False),
+    select_file: bool = Query(False),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     identity = await _require_terminal_identity(db, current_user.id, session_id)
-    return await run_file_operation(identity, "browse", path, session_id=session_id, show_hidden=show_hidden)
+    return await run_file_operation(
+        identity, "browse", path, session_id=session_id, show_hidden=show_hidden, select_file=select_file,
+    )
 
 
 @router.get("/read")

@@ -382,6 +382,13 @@ def _browse(fs, path, request):
     hidden = request.get("show_hidden", False)
     if type(hidden) is not bool:
         raise _RequestError(400, "Invalid show_hidden")
+    selected = None
+    if request.get("select_file") and request["path"]:
+        with _closed(fs.open(path, _O_PATH)) as pin:
+            if stat.S_ISREG(os.fstat(pin).st_mode):
+                selected = path
+                path, name = posixpath.split(path)
+                hidden = hidden or name.startswith(".")
     try:
         fd = fs.open(path, _O_DIRECTORY | os.O_RDONLY)
     except OSError as error:
@@ -394,9 +401,17 @@ def _browse(fs, path, request):
     with _closed(fd) as directory:
         if not fs.accessible(directory, os.X_OK):
             raise _RequestError(403, "Permission denied")
-        return {"root": fs.root, "path": path, "absolute_path": path,
-                "parent": None if path == fs.root else posixpath.dirname(path),
-                "items": _items(fs, path, directory, hidden)}
+        items = _items(fs, path, directory, hidden)
+    result = {"root": fs.root, "path": path, "absolute_path": path,
+              "parent": None if path == fs.root else posixpath.dirname(path), "items": items}
+    if selected:
+        item = next((entry for entry in items if entry["path"] == selected), None)
+        if not item or item["is_dir"]:
+            raise _RequestError(404, "File not found")
+        if not item["accessible"]:
+            raise _RequestError(403, "Permission denied")
+        result["selected_path"] = selected
+    return result
 
 
 def _write_all(fd, data):

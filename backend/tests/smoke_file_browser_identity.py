@@ -209,6 +209,11 @@ def make_files():
     nested = WORKSPACE / "nested"
     nested.mkdir(parents=True)
     (nested / "nested-marker.txt").write_text("nested\n", encoding="utf-8")
+    (nested / ".hidden note").touch()
+    many = nested / "many"
+    many.mkdir()
+    for index in range(60):
+        (many / f"note-{index:02}.txt").touch()
     locked = WORKSPACE / "locked"
     locked.mkdir(mode=0o700)
     (locked / "locked-marker.txt").write_text("hidden\n", encoding="utf-8")
@@ -398,6 +403,44 @@ def run_browser(base, bounded, files):
                 assert check_status(event.value, 200).json()["path"] == str(target)
                 expect(row(marker)).to_be_visible()
             print("PASS: ~ and ~/ paths resolve from the terminal user's home")
+
+            def submit_file(path, expected, status=200):
+                edit_button.click()
+                path_input.fill(str(path))
+                with page.expect_response(lambda r: response_is(
+                    r, browse_api, **scoped, path=expected, select_file="true"
+                )) as event:
+                    path_input.press("Enter")
+                return check_status(event.value, status)
+
+            selected = sidebar.locator(".is-selected")
+            before = len(api_log)
+            last = nested / "many" / "note-59.txt"
+            submit_file("many/note-59.txt", last)
+            expect(selected).to_have_text(last.name)
+            expect(selected).to_be_in_viewport()
+            expect(sidebar.locator('[aria-current="location"]')).to_have_text("many")
+            for target, status in ((WORKSPACE / "missing", 404), (unreadable, 403)):
+                submit_file(target, target, status)
+                expect(sidebar.get_by_role("alert")).to_contain_text(str(target))
+                expect(selected).to_have_text(last.name)
+                expect(sidebar.locator('[aria-current="location"]')).to_have_text("many")
+            hidden = "~/workspace/nested/.hidden note"
+            submit_file(hidden, hidden)
+            expect(selected).to_have_text(".hidden note")
+            expect(sidebar.get_by_role("alert")).to_have_count(0)
+            expect(sidebar.get_by_title("Show hidden files")).to_have_class(re.compile(r"\bactive\b"))
+            refresh_marker = nested / ".refresh-marker"
+            refresh_marker.touch()
+            expect(row(refresh_marker.name)).to_be_visible(timeout=10000)
+            expect(selected).to_have_text(".hidden note")
+            marker = nested / "nested-marker.txt"
+            submit_file(marker, marker)
+            expect(selected).to_have_text(marker.name)
+            assert not any(route == read_api for _, route, _ in api_log[before:])
+            row(marker.name).click()
+            expect(selected).to_have_count(0)
+            print("PASS: file paths reveal and select without opening, failed paths preserve selection")
 
             # Access denial must preserve the directory and selected file.
             row("nested-marker.txt").click()

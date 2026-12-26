@@ -36,10 +36,10 @@ export function createLocalFileProvider(api) {
     id: LOCAL_FILE_PROVIDER_ID,
     label: 'Local Files',
     capabilities: ['browse', 'read', 'write', 'upload', 'download', 'mkdir', 'rename', 'delete'],
-    async browse({ path = '', showHidden = false, sessionId }) {
-      const { data } = await api.get('/api/files/browse', {
-        params: { ...sessionParams(sessionId), path, show_hidden: showHidden }
-      })
+    async browse({ path = '', showHidden = false, selectFile = false, sessionId }) {
+      const params = { ...sessionParams(sessionId), path, show_hidden: showHidden }
+      if (selectFile) params.select_file = true
+      const { data } = await api.get('/api/files/browse', { params })
       return data
     },
     async read({ path, sessionId }) {
