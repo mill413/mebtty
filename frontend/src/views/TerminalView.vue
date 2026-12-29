@@ -121,7 +121,20 @@ const SUPPORTED_SHELLS = [
   { name: 'tcsh', icon: terminalIcon, label: 'Tcsh' }
 ]
 
-const shells = ref([])
+const availableShells = ref([])
+const shells = computed(() => {
+  // Resolve the empty selection only after authenticating the local account.
+  const options = [{ value: '', label: t('home.defaultShell'), icon: terminalIcon }]
+  const inherited = splitTarget.value?.shell
+  if (inherited && !availableShells.value.some((shell) => shell.value === inherited)) {
+    // A login shell can live outside the discovered paths, including /usr/bin aliases.
+    const name = inherited.split('/').pop()
+    const known = SUPPORTED_SHELLS.find((shell) => shell.name === name)
+    options.push({ value: inherited, label: known?.label || name, icon: known?.icon || terminalIcon })
+    return options.concat(availableShells.value.filter((shell) => shell.name !== name))
+  }
+  return options.concat(availableShells.value)
+})
 
 onMounted(async () => {
   document.addEventListener('fullscreenchange', syncFullscreen)
@@ -151,17 +164,13 @@ onMounted(async () => {
   try {
     const { data } = await api.get('/api/sessions/shells')
     const availableNames = new Set(data.map((s) => s.name))
-    shells.value = SUPPORTED_SHELLS.filter((s) => availableNames.has(s.name)).map((s) => ({
+    availableShells.value = SUPPORTED_SHELLS.filter((s) => availableNames.has(s.name)).map((s) => ({
       value: data.find((d) => d.name === s.name).path,
       ...s
     }))
-    if (shells.value.length > 0) {
-      selectedShell.value = shells.value[0].value
-    }
   } catch {
     // Fallback if API fails
-    shells.value = [{ value: '/bin/sh', icon: terminalIcon, label: 'SH' }]
-    selectedShell.value = '/bin/sh'
+    availableShells.value = [{ name: 'sh', value: '/bin/sh', icon: terminalIcon, label: 'SH' }]
   }
 
   if (disposed) return
@@ -282,6 +291,7 @@ onUnmounted(() => {
 
 function handleNewTerminal() {
   splitTarget.value = null
+  selectedShell.value = ''
   createError.value = ''
   showShellDialog.value = true
 }
@@ -303,7 +313,7 @@ async function handleSplit(direction) {
     await terminalStore.splitSession({ id, direction })
   } catch (err) {
     if (err.response?.status === 409 && terminalStore.activeSession === id) {
-      splitTarget.value = { id, direction }
+      splitTarget.value = { id, direction, shell: pane.shell }
       selectedShell.value = pane.shell
       localUsername.value = pane.localUser
       localPassword.value = ''
@@ -457,7 +467,9 @@ function logout() {
 </script>
 
 <template>
-  <div class="terminal-page" :class="{ 'zen-mode': zenMode }">
+  <!-- The login dialog is teleported outside this subtree. A restoring
+       terminal must never take focus while credentials are being entered. -->
+  <div class="terminal-page" :class="{ 'zen-mode': zenMode }" :inert="showShellDialog">
     <div class="terminal-header">
       <div class="header-left">
         <button class="btn-home" @click="goHome" :title="t('terminal.home')">
@@ -753,10 +765,12 @@ function logout() {
                 v-for="shell in shells"
                 :key="shell.value"
                 class="shell-option"
+                :aria-pressed="selectedShell === shell.value"
+                :title="shell.value || t('home.defaultShellHint')"
                 :class="{ active: selectedShell === shell.value }"
                 @click="selectedShell = shell.value"
               >
-                <img class="shell-icon" :src="shell.icon" :alt="shell.label" />
+                <img class="shell-icon" :src="shell.icon" alt="" />
                 <span>{{ shell.label }}</span>
               </button>
             </div>

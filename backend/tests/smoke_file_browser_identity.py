@@ -38,6 +38,7 @@ SCRATCH = Path("/tmp/mebtty-smoke")
 HOME = SCRATCH / "terminal-home"
 WORKSPACE = HOME / "workspace"
 ACCOUNT = "mebtty-smoke"
+LOGIN_SHELL = "/bin/zsh" if Path("/bin/zsh").is_file() else "/bin/sh"
 NAMESPACES = ("user", "mnt", "net", "pid")
 
 
@@ -52,7 +53,7 @@ def prepare_auth_files(directory):
     ).strip()
     (directory / "password").write_text(password, encoding="utf-8")
     (directory / "passwd").write_text(
-        f"{ACCOUNT}:{password_hash}:{os.getuid()}:{os.getgid()}::{HOME}:/bin/bash\n",
+        f"{ACCOUNT}:{password_hash}:{os.getuid()}:{os.getgid()}::{HOME}:{LOGIN_SHELL}\n",
         encoding="utf-8",
     )
     (directory / "group").write_text(f"{ACCOUNT}:x:{os.getgid()}:\n", encoding="utf-8")
@@ -208,6 +209,9 @@ def serve_app(bounded, loop, binary):
 def make_files():
     nested = WORKSPACE / "nested"
     nested.mkdir(parents=True)
+    # Skip the optional zsh-newuser-install prompt in this disposable home.
+    if LOGIN_SHELL.endswith("/zsh"):
+        (HOME / ".zshrc").touch()
     (nested / "nested-marker.txt").write_text("nested\n", encoding="utf-8")
     (nested / ".hidden note").touch()
     many = nested / "many"
@@ -296,8 +300,14 @@ def run_browser(base, bounded, files):
 
             page.locator(".btn-new-terminal").click()
             dialog = page.locator(".dialog-card")
-            expect(dialog.locator(".shell-option").filter(has_text="Bash")).to_be_visible()
-            dialog.locator(".shell-option").filter(has_text="Bash").click()
+            first_shell = dialog.locator(".shell-option").first
+            expect(first_shell).to_have_text("Default")
+            expect(first_shell).to_have_attribute("aria-pressed", "true")
+            dialog.get_by_role("button", name="Bash", exact=True).click()
+            expect(first_shell).to_have_attribute("aria-pressed", "false")
+            dialog.get_by_role("button", name="Cancel").click()
+            page.locator(".btn-new-terminal").click()
+            expect(first_shell).to_have_attribute("aria-pressed", "true")
             check_status(owner.request.post("/api/sessions", headers=owner_headers, data={
                 "title": "Rejected fixture login", "local_user": ACCOUNT,
                 "local_password": local_password + "-incorrect", "shell": "/bin/bash",
@@ -309,14 +319,23 @@ def run_browser(base, bounded, files):
             session = check_status(event.value, 201).json()
             session_id = session["id"]
             assert session["status"] == "running", session["status"]
+            assert session["shell"] == LOGIN_SHELL
+            assert session["title"] == f"{Path(LOGIN_SHELL).name} session"
+            print(f"PASS: default option resolved the local login shell {LOGIN_SHELL}")
             print("PASS: real pam_unix rejected the wrong password and opened a PTY")
 
             # The shell runs a harmless command through the actual terminal WebSocket.
             expect(page.locator(".status-dot.connected")).to_be_visible()
+            page.locator(".tab-new").click()
+            password = dialog.locator('input[autocomplete="current-password"]')
+            password.focus()
+            page.locator(".xterm-helper-textarea").evaluate("el => el.focus()")
+            expect(password).to_be_focused()
+            dialog.get_by_role("button", name="Cancel").click()
             page.locator(".xterm-helper-textarea").focus()
             uid_marker = HOME / "shell-uid.txt"
             deadline = time.monotonic() + 8
-            page.keyboard.type('id -u > "$HOME/shell-uid.txt"')
+            page.keyboard.type('echo "$SHELL" > "$HOME/login-shell.txt" && id -u > "$HOME/shell-uid.txt"')
             page.keyboard.press("Enter")
             while time.monotonic() < deadline:
                 if uid_marker.is_file() and uid_marker.read_text(encoding="utf-8").endswith("\n"):
@@ -326,6 +345,7 @@ def run_browser(base, bounded, files):
                 raise AssertionError("Terminal did not write the UID fixture")
             assert uid_marker.read_text(encoding="utf-8") == f"{os.getuid()}\n"
             assert uid_marker.stat().st_uid == os.getuid()
+            assert (HOME / "login-shell.txt").read_text().strip() == LOGIN_SHELL
             print(f"PASS: interactive PTY effective UID is {os.getuid()} (non-root)")
 
             # A split has its own shell and file scope. Closing it must leave

@@ -33,8 +33,8 @@ router = APIRouter(prefix="/api/sessions")
 
 
 class SessionCreate(BaseModel):
-    title: str
-    shell: str = "/bin/bash"
+    title: str = ""
+    shell: str = ""
     cwd: str | None = None
     local_user: str | None = None
     local_password: str | None = None
@@ -180,7 +180,7 @@ async def create_session(
     session = await SessionService.create_session(
         db,
         user_id=current_user.id,
-        title=body.title,
+        title=body.title or f"{os.path.basename(shell)} session",
         shell=shell,
         local_user=local_user.username,
         cwd=cwd,

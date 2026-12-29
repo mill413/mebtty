@@ -11,19 +11,20 @@ const authStore = useAuthStore()
 const terminalStore = useTerminalStore()
 
 const showShellDialog = ref(false)
-const selectedShell = ref('/bin/bash')
+const selectedShell = ref('')
 const localUsername = ref('')
 const localPassword = ref('')
 const createError = ref('')
 const creating = ref(false)
 const showUserMenu = ref(false)
 
-const shells = [
+const shells = computed(() => [
+  { value: '', label: t('home.defaultShell'), icon: '⌨' },
   { value: '/bin/bash', label: 'Bash', icon: '⚡' },
   { value: '/bin/zsh', label: 'Zsh', icon: '🔷' },
   { value: '/usr/bin/fish', label: 'Fish', icon: '🐟' },
   { value: '/bin/sh', label: 'SH', icon: '📟' }
-]
+])
 
 const runningSessions = computed(() =>
   terminalStore.sessions.filter((s) => s.status === 'running')
@@ -47,6 +48,11 @@ onUnmounted(() => {
 
 function closeUserMenu() {
   showUserMenu.value = false
+}
+
+function showNewSession() {
+  selectedShell.value = ''
+  showShellDialog.value = true
 }
 
 async function createNewSession() {
@@ -81,7 +87,7 @@ function openTerminal() {
     const tab = terminalStore.activeTab || terminalStore.tabs[0]
     router.push(`/terminal/${tab.sessionId}`)
   } else {
-    showShellDialog.value = true
+    showNewSession()
   }
 }
 
@@ -198,7 +204,7 @@ function formatDate(dateStr) {
       </section>
 
       <section class="actions-section">
-        <button class="btn-new-terminal" @click="showShellDialog = true">
+        <button class="btn-new-terminal" @click="showNewSession">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
@@ -291,6 +297,8 @@ function formatDate(dateStr) {
                 v-for="shell in shells"
                 :key="shell.value"
                 class="shell-option"
+                :aria-pressed="selectedShell === shell.value"
+                :title="shell.value || t('home.defaultShellHint')"
                 :class="{ active: selectedShell === shell.value }"
                 @click="selectedShell = shell.value"
               >

@@ -32,7 +32,7 @@ MebTTY 还提供一套一等公民的**插件系统**。文件浏览器、默认
 ### 终端
 
 - **完整的 PTY 支持** — 通过 `pty.fork()` 实现真正的伪终端，以登录 shell 方式启动；支持 bash、zsh、fish、nushell 等
-- **动态 Shell 检测** — 自动从 `/etc/shells` 和 PATH 发现可用 shell，配有品牌 SVG 图标
+- **Shell 选择** — 新建终端时，首项「账号默认」会启动本地系统账号的登录 Shell。也可从列表中手动选择其他 Shell。列表根据 `/etc/shells` 和 `PATH` 自动生成。
 - **交互式程序** — vim、less、top、htop 等所有 TUI 应用完美运行
 - **oh-my-zsh 兼容** — 完全支持主题、插件和自动补全
 - **会话持久化** — 在其他设备登录同一账号后，可以看到仍在运行的终端标签和分屏。

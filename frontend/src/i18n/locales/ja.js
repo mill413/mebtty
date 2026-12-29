@@ -29,6 +29,8 @@ export default {
     logout: 'ログアウト',
     newSession: '新しいターミナルセッション',
     shell: 'シェル',
+    defaultShell: 'デフォルト',
+    defaultShellHint: 'ローカルアカウントのログインシェルを使用',
     localUsername: 'ローカルユーザー名',
     localUsernamePlaceholder: 'ローカルシステムユーザー',
     localPassword: 'ローカルユーザーパスワード',

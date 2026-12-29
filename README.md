@@ -32,7 +32,7 @@ Deploy with a single script or Docker — and access your server from anywhere.
 ### Terminal
 
 - **Full PTY Support** — Real pseudo-terminal via `pty.fork()` with login shell invocation; bash, zsh, fish, nushell, and more
-- **Dynamic Shell Detection** — Automatically discovers available shells from `/etc/shells` and PATH, with brand SVG icons
+- **Shell selection** — **Default** starts the local account’s login shell. You can also choose a shell detected in `/etc/shells` or on `PATH` for this session.
 - **Interactive Programs** — vim, less, top, htop, and all TUI applications work flawlessly
 - **oh-my-zsh Compatibility** — Full support for themes, plugins, and autocompletion
 - **Session Persistence** — Sign in on another device to see the same running terminal tabs and split panes.

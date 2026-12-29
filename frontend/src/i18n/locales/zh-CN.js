@@ -29,6 +29,8 @@ export default {
     logout: '退出登录',
     newSession: '新建终端会话',
     shell: 'Shell',
+    defaultShell: '账号默认',
+    defaultShellHint: '使用本地登录账号的默认 Shell',
     localUsername: '本地用户名',
     localUsernamePlaceholder: '本地系统用户',
     localPassword: '本地用户密码',

@@ -60,6 +60,28 @@ class TerminalSplitTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValidationError):
                 router.SessionSplit.model_validate({field: "override"})
 
+    async def test_new_terminal_defaults_to_authenticated_local_shell_and_allows_override(self):
+        self.owner.login_shell = "/bin/bash"
+        self.resolve.return_value = replace(self.user, shell="/opt/shells/custom")
+        request = SimpleNamespace(client=None)
+        for fields, expected, title in (
+            ({}, "/opt/shells/custom", "custom session"),
+            ({"shell": ""}, "/opt/shells/custom", "custom session"),
+            ({"shell": "/bin/sh", "title": "Manual"}, "/bin/sh", "Manual"),
+        ):
+            with (
+                self.subTest(fields=fields),
+                patch.object(router, "authenticate_local_user", return_value=True),
+                patch.object(self.manager, "create_runtime") as start,
+            ):
+                body = router.SessionCreate(
+                    local_user=self.user.username, local_password="fixture", **fields,
+                )
+                data = await router.create_session(body, request, self.owner, self.db)
+                self.assertEqual(data["shell"], expected)
+                self.assertEqual(data["title"], title)
+                self.assertEqual(start.await_args.kwargs["shell"], expected)
+
     async def test_live_sessions_match_the_owner_and_actual_pty_not_stored_status(self):
         self.source.status = "detached"
         for session_id, user_id in [

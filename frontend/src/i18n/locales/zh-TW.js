@@ -29,6 +29,8 @@ export default {
     logout: '登出',
     newSession: '新建終端機工作階段',
     shell: 'Shell',
+    defaultShell: '帳號預設',
+    defaultShellHint: '使用本機登入帳號的預設 Shell',
     localUsername: '本地使用者名稱',
     localUsernamePlaceholder: '本地系統使用者',
     localPassword: '本地使用者密碼',

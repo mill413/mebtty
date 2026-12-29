@@ -24,9 +24,8 @@ export const useTerminalStore = defineStore('terminal', {
   },
 
   actions: {
-    async createSession(shell = '/bin/bash', localUser = '', localPassword = '', split = null) {
+    async createSession(shell = '', localUser = '', localPassword = '', split = null) {
       const { data } = await api.post('/api/sessions', {
-        title: `${shell.split('/').pop()} session`,
         shell,
         local_user: localUser,
         local_password: localPassword,
