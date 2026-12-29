@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.terminal.host_runtime import HostRuntime
+from app.terminal.manager import RuntimeManager
 
 
 class TerminalRuntimeReconnectTest(unittest.IsolatedAsyncioTestCase):
@@ -65,6 +66,24 @@ class TerminalRuntimeReconnectTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime._master_fd)
         with self.assertRaises(ChildProcessError):
             os.waitpid(pid, os.WNOHANG)
+
+    async def test_detached_exit_releases_the_pty_without_waiting_for_a_browser(self):
+        manager = RuntimeManager()
+        self.enterContext(patch.object(manager, "_runtimes", {}))
+        self.enterContext(patch.object(manager, "_layouts", []))
+        runtime = await manager.create_runtime("detached", "/bin/sh", 80, 24)
+        self.addAsyncCleanup(runtime.stop)
+        await runtime.write(b"exit\n")
+        async with asyncio.timeout(3):
+            while runtime._master_fd is not None:
+                await asyncio.sleep(0.01)
+        self.assertIsNone(await manager.get_runtime("detached"))
+        self.assertIsNone(runtime._pid)
+
+        replacement = await manager.create_runtime("detached", "/bin/sh", 80, 24)
+        self.addAsyncCleanup(manager.destroy_runtime, "detached")
+        await manager.reap_exited("detached", runtime)
+        self.assertTrue(replacement.is_alive)
 
     async def test_output_is_buffered_without_a_websocket_reader(self):
         runtime = HostRuntime()

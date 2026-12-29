@@ -9,7 +9,7 @@ const props = defineProps({
   tab: { type: Object, required: true },
   active: Boolean
 })
-const emit = defineEmits(['split', 'close'])
+const emit = defineEmits(['split', 'close', 'exit'])
 const { t } = useI18n()
 const store = useTerminalStore()
 const area = ref(null)
@@ -43,9 +43,11 @@ function activate(id) {
   if (props.active && props.tab.sessionId !== id) store.focusPane(id)
 }
 
-function handleExit(id) {
-  store.updateTabStatus(id, 'exited')
-  if (multiple.value) emit('close', id)
+function handleExit(id, reason) {
+  // The server already ended this shell. Don't issue a second DELETE from
+  // every browser watching the same pane.
+  if (reason === 'deleted' || multiple.value) emit('exit', id)
+  else store.updateTabStatus(id, 'exited')
 }
 
 function focus() {
@@ -135,7 +137,7 @@ function resizeByKey(event, divider) {
           @connection-change="tab.panes[rect.id].connection = $event"
           @cwd-change="store.updateTabCwd(rect.id, $event.cwd)"
           @status-change="store.updateTabRuntimeStatus(rect.id, $event)"
-          @exit="handleExit(rect.id)"
+          @exit="handleExit(rect.id, $event)"
         />
       </section>
       <template v-if="!zoomed">

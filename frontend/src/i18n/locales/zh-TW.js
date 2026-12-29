@@ -59,11 +59,12 @@ export default {
     logout: '登出',
     welcome: '歡迎',
     welcomeSubtitle: '建立一個新終端機來開始吧。',
+    resumeSubtitle: '選擇上方的終端機分頁，繼續先前的工作階段。',
     quickStart: '快速上手',
     tipNew: '點擊分頁列的 + 按鈕或下方按鈕建立終端機',
     tipSwitch: '點擊分頁切換終端機',
     tipRename: '雙擊分頁可重新命名',
-    tipClose: '關閉分頁會自動刪除對應的工作階段',
+    tipClose: '關閉終端機分頁會在所有裝置上結束該工作階段',
     tipFiles: '點擊資料夾圖示瀏覽檔案',
     tipSettings: '點擊頭像進入設定'
   },

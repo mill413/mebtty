@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import fcntl
 import getpass
 import logging
@@ -8,13 +9,12 @@ import pty
 import signal
 import struct
 import sys
-
 import termios
+from collections.abc import Callable
 from contextlib import suppress
-from typing import AsyncIterator
 
 from app.local_users import LocalUser, TerminalFileIdentity
-from app.terminal.runtime import Runtime
+from app.terminal.runtime import Runtime, TerminalOutput
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +42,14 @@ async def _wait_for_shell_exec(status_fd: int) -> bytes:
 
 class HostRuntime(Runtime):
     def __init__(self) -> None:
+        super().__init__()
         self._master_fd: int | None = None
         self._pid: int | None = None
         self._username: str | None = None
         self.shell = ""
         self.file_identity: TerminalFileIdentity | None = None
         self._alive: bool = False
-        self._read_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
-        self._read_task: asyncio.Task | None = None
+        self.on_exit: Callable[[], None] | None = None
 
     async def start(
         self,
@@ -200,17 +200,15 @@ class HostRuntime(Runtime):
         self._master_fd = master_fd
         self._alive = True
 
-        # _read_loop drains the PTY until EAGAIN from an asyncio add_reader
-        # callback. The master fd must therefore be non-blocking; otherwise
-        # the second os.read() can block the entire event loop until the
-        # terminal produces more output (often after the user presses a key).
+        # An event-loop callback must never block on PTY input.
         os.set_blocking(master_fd, False)
 
         # Set initial window size
         self._set_winsize(cols, rows)
 
         # Start async read loop using asyncio event-driven I/O
-        self._read_task = asyncio.create_task(self._read_loop())
+        self.output = TerminalOutput()
+        asyncio.get_running_loop().add_reader(master_fd, self._on_readable)
         if allow_files and local_user is not None and local_user.uid != 0:
             self.file_identity = TerminalFileIdentity(local_user, groups)
 
@@ -237,13 +235,8 @@ class HostRuntime(Runtime):
             except Exception:
                 pass
 
-        # Cancel read task
-        if self._read_task and not self._read_task.done():
-            self._read_task.cancel()
-            try:
-                await self._read_task
-            except asyncio.CancelledError:
-                pass
+        self.output.close()
+        self.on_exit = None
 
         # is_alive may already have reaped the child. Never signal a PID
         # after waitpid has released it for another process to reuse.
@@ -279,16 +272,6 @@ class HostRuntime(Runtime):
             raise RuntimeError("Runtime is not running")
         self._set_winsize(cols, rows)
         self._notify_foreground_process_group(signal.SIGWINCH)
-
-    async def read(self) -> AsyncIterator[bytes]:
-        while self._alive or not self._read_queue.empty():
-            try:
-                data = await asyncio.wait_for(self._read_queue.get(), timeout=1.0)
-            except asyncio.TimeoutError:
-                continue
-            if data is None:
-                break
-            yield data
 
     def current_cwd(self) -> str | None:
         if self._pid is None:
@@ -448,49 +431,25 @@ class HostRuntime(Runtime):
         except ProcessLookupError:
             pass
 
-    async def _read_loop(self) -> None:
-        """Event-driven read loop using asyncio add_reader."""
-        loop = asyncio.get_event_loop()
+    def _on_readable(self) -> None:
         fd = self._master_fd
-
         if fd is None:
             return
-
-        async def _finish():
-            await self._read_queue.put(None)
-            self._alive = False
-
-        def _on_readable():
-            if not self._alive or self._master_fd is None:
-                return
-            try:
-                # Read in a loop to drain all available data (edge-triggered style)
-                while True:
-                    data = os.read(self._master_fd, 65536)
-                    if not data:
-                        asyncio.ensure_future(_finish())
-                        return
-                    self._read_queue.put_nowait(data)
-            except OSError as e:
-                if e.errno in (5, 11):  # EIO or EAGAIN
-                    if e.errno == 5:
-                        logger.debug("PTY read EIO (child exited)")
-                        asyncio.ensure_future(_finish())
-                    # EAGAIN (11) just means no more data right now, stay registered
-                else:
-                    logger.warning("PTY read error: %s", e)
-                    asyncio.ensure_future(_finish())
-
         try:
-            loop.add_reader(fd, _on_readable)
-            # Keep the task alive until runtime stops
-            while self._alive:
-                await asyncio.sleep(1.0)
-        except asyncio.CancelledError:
-            pass
-        finally:
-            if self._master_fd is not None:
-                try:
-                    loop.remove_reader(self._master_fd)
-                except Exception:
-                    pass
+            # Limit work per callback so active clients can drain the shared
+            # buffer even when a foreground command writes continuously.
+            data = os.read(fd, 65536)
+            if data:
+                self.output.append(data)
+                return
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            if exc.errno != errno.EIO:  # A closed PTY normally returns EIO.
+                logger.warning("PTY read error: %s", exc)
+
+        asyncio.get_running_loop().remove_reader(fd)
+        self._alive = False
+        self.output.close()
+        if self.on_exit is not None and not self.connections:
+            self.on_exit()

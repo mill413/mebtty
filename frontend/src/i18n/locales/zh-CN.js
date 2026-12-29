@@ -59,11 +59,12 @@ export default {
     logout: '退出登录',
     welcome: '欢迎',
     welcomeSubtitle: '创建一个新终端来开始吧。',
+    resumeSubtitle: '选择上方的终端标签，继续之前的会话。',
     quickStart: '快速上手',
     tipNew: '点击标签栏的 + 按钮或下方按钮创建终端',
     tipSwitch: '点击标签页切换终端',
     tipRename: '双击标签页可重命名',
-    tipClose: '关闭标签页会自动删除对应的会话',
+    tipClose: '关闭终端标签会在所有设备上结束该会话',
     tipFiles: '点击文件夹图标浏览文件',
     tipSettings: '点击头像进入设置'
   },

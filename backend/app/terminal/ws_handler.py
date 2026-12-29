@@ -8,7 +8,9 @@ from fastapi import WebSocket, WebSocketDisconnect
 from app.auth.service import decode_token
 from app.database import async_session_factory
 from app.models import Session, User
+from app.session.service import SessionService
 from app.terminal.manager import RuntimeManager
+from app.terminal.runtime import OutputOverrun, Runtime
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,8 @@ OPCODE_CLOSE = 0x05
 OPCODE_ERROR = 0x06
 OPCODE_CWD = 0x07
 OPCODE_STATUS = 0x08
+OPCODE_REPLAY = 0x09
+OPCODE_TERMINAL_REPLY = 0x0A
 
 
 def encode_packet(opcode: int, payload: bytes) -> bytes:
@@ -67,7 +71,24 @@ async def _authorize_terminal_ws(session_id: str, ticket: str | None) -> bool:
         return bool(user and user.is_active)
 
 
-async def websocket_endpoint(websocket: WebSocket, session_id: str, ticket: str | None) -> None:
+async def _update_connection_status(runtime: Runtime, session_id: str) -> None:
+    # Serialize writes for a fast disconnect/reattach and use the latest count.
+    async with runtime.connection_lock:
+        if await RuntimeManager().get_runtime(session_id) is not runtime:
+            return
+        status = "running" if runtime.connections else "detached"
+        if not runtime.is_alive:
+            status = "stopped"
+        try:
+            async with async_session_factory() as db:
+                await SessionService.update_session_status(db, session_id, status)
+        except Exception:
+            logger.warning("Failed to mark session '%s' %s", session_id, status, exc_info=True)
+
+
+async def websocket_endpoint(
+    websocket: WebSocket, session_id: str, ticket: str | None, offset: int = 0,
+) -> None:
     if not await _authorize_terminal_ws(session_id, ticket):
         await websocket.close(code=1008, reason="Unauthorized")
         logger.warning("WebSocket rejected: unauthorized session '%s'", session_id)
@@ -88,79 +109,57 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str, ticket: str 
 
     logger.info("WebSocket connected for session '%s'", session_id)
 
-    reader_task = asyncio.create_task(
-        _runtime_reader(websocket, runtime, session_id)
-    )
-    writer_task = asyncio.create_task(
-        _websocket_reader(websocket, runtime, session_id)
-    )
-    status_task = asyncio.create_task(
-        _status_watcher(websocket, runtime, session_id)
-    )
-
+    runtime.connections[websocket] = None
     try:
-        done, pending = await asyncio.wait(
-            [reader_task, writer_task, status_task],
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        # Cancel the other task
-        for task in pending:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        # A shell exit is final. A transport disconnect must still be recoverable.
-        if (
-            writer_task not in done
-            and not runtime.is_alive
-            and await manager.get_runtime(session_id) is runtime
-        ):
-            await websocket.send_bytes(encode_packet(OPCODE_CLOSE, b""))
-            await websocket.close()
-        # Re-raise exceptions from completed tasks
+        if len(runtime.connections) == 1:
+            await _update_connection_status(runtime, session_id)
+
+        reader_task = asyncio.create_task(_runtime_reader(websocket, runtime, offset))
+        writer_task = asyncio.create_task(_websocket_reader(websocket, runtime, session_id))
+        status_task = asyncio.create_task(_status_watcher(websocket, runtime, session_id))
+        tasks = [reader_task, writer_task, status_task]
+        try:
+            # A process may exit before its last PTY bytes have been drained.
+            # Let the output reader, not the status poll, signal EOF.
+            done, _ = await asyncio.wait(
+                [reader_task, writer_task], return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         for task in done:
-            if task.exception() and not isinstance(
-                task.exception(), (WebSocketDisconnect, asyncio.CancelledError)
-            ):
-                raise task.exception()
+            task.result()
+
+        # Terminal exit and explicit deletion are final for every client.
+        if writer_task not in done and not runtime.is_alive:
+            deleted = await manager.get_runtime(session_id) is not runtime
+            await websocket.send_bytes(encode_packet(OPCODE_CLOSE, b"deleted" if deleted else b""))
+            await websocket.close()
+    except OutputOverrun:
+        # Reconnect with a new replay header instead of silently losing bytes.
+        await websocket.close(code=1013, reason="Terminal output buffer exceeded")
+    except WebSocketDisconnect:
+        pass
     except Exception:
         logger.exception("Error in WebSocket handler for session '%s'", session_id)
     finally:
-        # Cancel remaining tasks just in case
-        for task in [reader_task, writer_task, status_task]:
-            if not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-        # Explicitly closed panes are already removed by the DELETE handler.
-        if await manager.get_runtime(session_id) is runtime:
-            try:
-                from app.session.service import SessionService
-
-                async with async_session_factory() as db:
-                    await SessionService.update_session_status(db, session_id, "detached")
-                    await db.commit()
-                    logger.info("Session '%s' marked as DETACHED", session_id)
-            except Exception:
-                logger.warning("Failed to update session '%s' status to DETACHED", session_id, exc_info=True)
+        await runtime.detach_client(websocket)
+        if not runtime.connections:
+            await _update_connection_status(runtime, session_id)
+            await manager.reap_exited(session_id, runtime)
 
 
-async def _runtime_reader(websocket: WebSocket, runtime, session_id: str) -> None:
-    """Read from runtime and send OUTPUT packets to websocket."""
-    try:
-        async for data in runtime.read():
-            packet = encode_packet(OPCODE_OUTPUT, data)
-            await websocket.send_bytes(packet)
-    except WebSocketDisconnect:
-        logger.info("WebSocket disconnected while sending for session '%s'", session_id)
-    except Exception:
-        logger.exception(
-            "Error reading from runtime for session '%s'", session_id
-        )
+async def _runtime_reader(websocket: WebSocket, runtime: Runtime, offset: int) -> None:
+    start, replay = runtime.output.snapshot(offset)
+    end = start + len(replay)
+    header = json.dumps({"offset": start, "end": end}, separators=(",", ":")).encode()
+    await websocket.send_bytes(encode_packet(OPCODE_REPLAY, header))
+    if replay:
+        await websocket.send_bytes(encode_packet(OPCODE_OUTPUT, replay))
+        del replay
+    async for data in runtime.read(end):
+        await websocket.send_bytes(encode_packet(OPCODE_OUTPUT, data))
 
 
 async def _status_watcher(websocket: WebSocket, runtime, session_id: str) -> None:
@@ -198,13 +197,8 @@ async def _status_watcher(websocket: WebSocket, runtime, session_id: str) -> Non
 
 async def _persist_session_cwd(session_id: str, cwd: str) -> None:
     try:
-        from app.database import async_session_factory
-        from app.models import Session
-        from sqlalchemy import select
-
         async with async_session_factory() as db:
-            result = await db.execute(select(Session).where(Session.id == session_id))
-            session = result.scalar_one_or_none()
+            session = await db.get(Session, session_id)
             if session is not None and session.cwd != cwd:
                 session.cwd = cwd
                 await db.commit()
@@ -219,15 +213,14 @@ async def _websocket_reader(websocket: WebSocket, runtime, session_id: str) -> N
             data = await websocket.receive_bytes()
             opcode, payload = decode_packet(data)
 
-            if opcode == OPCODE_INPUT:
-                await runtime.write(payload)
+            if opcode in (OPCODE_INPUT, OPCODE_TERMINAL_REPLY):
+                await runtime.client_input(
+                    websocket, payload, reply=opcode == OPCODE_TERMINAL_REPLY,
+                )
             elif opcode == OPCODE_RESIZE:
                 if len(payload) >= 4:
                     cols, rows = struct.unpack("!HH", payload[:4])
-                    await runtime.resize(cols, rows)
-                    logger.debug(
-                        "Resized session '%s' to %dx%d", session_id, cols, rows
-                    )
+                    await runtime.client_resize(websocket, cols, rows)
                 else:
                     logger.warning("Invalid RESIZE payload for session '%s'", session_id)
             elif opcode == OPCODE_HEARTBEAT:

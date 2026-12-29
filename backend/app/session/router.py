@@ -25,7 +25,7 @@ from app.local_users import (
 from app.models import Session, generate_uuid
 from app.session.service import SessionService
 from app.terminal.host_runtime import HostRuntime
-from app.terminal.manager import RuntimeManager
+from app.terminal.manager import RuntimeManager, Split, SplitDirection
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +38,16 @@ class SessionCreate(BaseModel):
     cwd: str | None = None
     local_user: str | None = None
     local_password: str | None = None
+    split_from: str | None = None
+    direction: SplitDirection = "right"
     cols: int = 80
     rows: int = 24
 
 
 class SessionSplit(BaseModel, extra="forbid"):
     """A split never accepts client-provided credentials, commands or paths."""
+
+    direction: SplitDirection = "right"
 
 
 class SessionResponse(BaseModel):
@@ -61,6 +65,12 @@ class SessionResponse(BaseModel):
     updated_at: datetime | None = None
 
     model_config = {"from_attributes": True}
+
+
+class LiveSessions(BaseModel):
+    user_id: str
+    sessions: list[SessionResponse]
+    layouts: list[Split]
 
 
 class TerminalWsTicketResponse(BaseModel):
@@ -91,6 +101,29 @@ async def list_sessions(
 ):
     sessions = await SessionService.list_user_sessions(db, user_id=current_user.id)
     return [_session_to_response(s) for s in sessions]
+
+
+@router.get("/live", response_model=LiveSessions)
+async def list_live_sessions(
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List this account's attachable PTYs, including those with no open socket."""
+    manager = RuntimeManager()
+    runtimes = await manager.get_all_runtimes()
+    sessions = await SessionService.list_user_sessions(db, current_user.id, set(runtimes))
+    live = []
+    for session in reversed(sessions):
+        runtime = runtimes[session.id]
+        if runtime.is_alive:
+            data = _session_to_response(session)
+            data["cwd"] = runtime.current_cwd() or session.cwd
+            live.append(data)
+    return {
+        "user_id": current_user.id,
+        "sessions": live,
+        "layouts": manager.split_layouts({s["id"] for s in live}),
+    }
 
 
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
@@ -134,6 +167,13 @@ async def create_session(
         )
     record_auth_success(rate_limit_key)
 
+    # A freshly authenticated split (e.g. after a 409) gets its own login.
+    # The source only determines where its tab is displayed.
+    if body.split_from:
+        source = await SessionService.get_session(db, body.split_from)
+        if not source or source.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Session not found")
+
     cwd = body.cwd or local_user.home
     shell = body.shell or local_user.shell
 
@@ -160,6 +200,8 @@ async def create_session(
             local_user=local_user,
             allow_files=True,
         )
+        if body.split_from:
+            manager.group_split(body.split_from, session.id, body.direction)
         await SessionService.update_session_status(db, session.id, "running")
     except Exception as e:
         await SessionService.update_session_status(db, session.id, "error")
@@ -239,6 +281,7 @@ async def split_session(
         if manager.file_identity(session_id) is not identity:
             raise _split_login_required()
         child.cwd = new_runtime.current_cwd() or child.cwd
+        manager.group_split(session_id, child_id, body.direction if body else "right")
         db.add(child)
         await db.commit()
     except BaseException:

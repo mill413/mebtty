@@ -17,7 +17,16 @@ watch(
 let handler = null
 let unbindVisualViewport = null
 
+// Another browser tab can sign out while this page still has live sockets.
+// Reload on sign-out, but leave same-account access-token refreshes alone.
+function handleStorage(event) {
+  if (event.storageArea === localStorage && (!event.key || event.key === 'access_token') && !event.newValue) {
+    window.location.reload()
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('storage', handleStorage)
   unbindVisualViewport = bindVisualViewport()
   handler = () => themeStore.onSystemThemeChange()
   mediaQuery.addEventListener('change', handler)
@@ -27,6 +36,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('storage', handleStorage)
   unbindVisualViewport?.()
   if (handler) {
     mediaQuery.removeEventListener('change', handler)

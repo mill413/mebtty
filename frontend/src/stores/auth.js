@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import api from '../services/api'
+import { useTerminalStore } from './terminal'
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({
@@ -37,6 +38,7 @@ export const useAuthStore = defineStore('auth', {
     async fetchUser() {
       try {
         const { data } = await api.get('/api/auth/me')
+        if (data.id !== this.user?.id) useTerminalStore().$reset()
         this.user = data
       } catch {
         this.logout()
@@ -61,6 +63,7 @@ export const useAuthStore = defineStore('auth', {
     },
 
     logout() {
+      useTerminalStore().$reset()
       this.user = null
       this.token = null
       this.refreshToken = null

@@ -4,12 +4,14 @@ export class TerminalWebSocket {
   constructor(sessionId, terminal, { onConnect, onDisconnect, onExit, onCwdChange, onStatusChange, transformInput } = {}) {
     this.sessionId = sessionId
     this.terminal = terminal
+    this.offset = 0
+    this.replaying = false
     this.ws = null
     this.heartbeatInterval = null
     this.heartbeatTimeout = null
     this.reconnectTimer = null
     this.reconnectAttempts = 0
-    this.inputDisposable = null
+    this.inputDisposables = []
     this.connected = false
     this.intentionalClose = false
     this.serverClosed = false
@@ -35,8 +37,12 @@ export class TerminalWebSocket {
     } catch (error) {
       if (this.intentionalClose) return
       this.connected = false
+      if ([403, 404].includes(error?.response?.status)) {
+        this.onExit?.('deleted')
+        return
+      }
       this.terminal.write('\r\n\x1b[31m[Unable to authorize terminal connection]\x1b[0m\r\n')
-      if (error?.response?.status !== 401 && error?.response?.status !== 403 && error?.response?.status !== 404) {
+      if (error?.response?.status !== 401) {
         this.scheduleReconnect()
       }
       return
@@ -44,9 +50,10 @@ export class TerminalWebSocket {
 
     if (this.intentionalClose) return
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${window.location.host}/api/terminal/ws/${this.sessionId}?ticket=${encodeURIComponent(ticket)}`
+    const wsUrl = `${protocol}//${window.location.host}/api/terminal/ws/${this.sessionId}?ticket=${encodeURIComponent(ticket)}&offset=${this.offset}`
     const ws = new WebSocket(wsUrl)
     this.ws = ws
+    let replayEnd = 0
     ws.binaryType = 'arraybuffer'
 
     ws.onopen = () => {
@@ -69,9 +76,28 @@ export class TerminalWebSocket {
       const payload = data.slice(5, 5 + length)
 
       switch (opcode) {
-        case 0x02: // OUTPUT
-          this.terminal.write(payload)
+        case 0x09: { // REPLAY: absolute byte range retained by the PTY
+          const { offset, end } = JSON.parse(new TextDecoder().decode(payload))
+          if (offset !== this.offset) this.terminal.reset()
+          this.offset = offset
+          replayEnd = end
+          this.replaying = offset < end
           break
+        }
+        case 0x02: { // OUTPUT
+          const replay = this.offset < replayEnd
+          this.offset += payload.length
+          if (replay && this.offset >= replayEnd) {
+            // xterm processes writes asynchronously. Historical terminal
+            // queries must not inject their responses into a live shell.
+            this.terminal.write(payload, () => {
+              if (this.ws === ws) this.replaying = false
+            })
+          } else {
+            this.terminal.write(payload)
+          }
+          break
+        }
         case 0x04: // HEARTBEAT response
           this.clearHeartbeatTimeout()
           break
@@ -80,7 +106,7 @@ export class TerminalWebSocket {
           this.connected = false
           this.serverClosed = true
           this.onDisconnect?.()
-          this.onExit?.()
+          this.onExit?.(new TextDecoder().decode(payload))
           break
         case 0x06: // ERROR
           this.terminal.write(`\r\n\x1b[31m[Error] ${new TextDecoder().decode(payload)}\x1b[0m\r\n`)
@@ -98,26 +124,47 @@ export class TerminalWebSocket {
       }
     }
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (this.ws !== ws) return
       const wasConnected = this.connected
       this.connected = false
       this.stopHeartbeat()
       if (wasConnected) this.onDisconnect?.()
-      if (!this.intentionalClose && !this.serverClosed) {
-        this.scheduleReconnect()
-      }
+      if (this.intentionalClose || this.serverClosed) return
+      if (event.code === 4001) this.onExit?.('deleted')
+      else this.scheduleReconnect()
     }
   }
 
   setupTerminalInput() {
-    if (this.inputDisposable) return
-    this.inputDisposable = this.terminal.onData((data) => {
-      const transformed = this.transformInput?.(data) ?? data
-      if (transformed) {
-        this.sendPacket(0x01, new TextEncoder().encode(transformed))
-      }
-    })
+    if (this.inputDisposables.length) return
+    // xterm fires onData synchronously while answering a terminal query.
+    // Inspect the query, since a cursor report and a modified F3 key can
+    // produce identical bytes. Returning false keeps xterm's default handler.
+    const parser = this.terminal.parser
+    let replying = false
+    const observeQuery = () => {
+      replying = true
+      queueMicrotask(() => { replying = false })
+      return false
+    }
+    const queries = [
+      { final: 'n' }, { prefix: '?', final: 'n' },
+      { final: 'c' }, { prefix: '>', final: 'c' }, { final: 't' },
+      { intermediates: '$', final: 'p' }, { prefix: '?', intermediates: '$', final: 'p' }
+    ]
+    this.inputDisposables = [
+      ...queries.map((id) => parser.registerCsiHandler(id, observeQuery)),
+      ...[4, 10, 11, 12].map((id) => parser.registerOscHandler(id, observeQuery)),
+      parser.registerDcsHandler({ intermediates: '$', final: 'q' }, observeQuery),
+      this.terminal.onData((data) => {
+        if (replying) {
+          if (!this.replaying) this.sendPacket(0x0a, new TextEncoder().encode(data))
+          return
+        }
+        this.sendData(this.transformInput?.(data) ?? data)
+      })
+    ]
   }
 
   sendResize(cols, rows) {
@@ -137,7 +184,7 @@ export class TerminalWebSocket {
   }
 
   sendData(text) {
-    this.sendPacket(0x01, new TextEncoder().encode(text))
+    if (text) this.sendPacket(0x01, new TextEncoder().encode(text))
   }
 
   startHeartbeat() {
@@ -193,6 +240,7 @@ export class TerminalWebSocket {
     try {
       this.ws?.close()
     } catch {}
+    this.ws = null
     this.scheduleReconnect(0)
   }
 
@@ -202,20 +250,10 @@ export class TerminalWebSocket {
     const reconnectDelay = delay ?? Math.min(1000 * 2 ** this.reconnectAttempts, 10000)
     this.reconnectAttempts += 1
 
-    this.reconnectTimer = setTimeout(async () => {
+    this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
-      if (this.intentionalClose) return
-
-      try {
-        await api.post(`/api/sessions/${this.sessionId}/reconnect`)
-        if (!this.intentionalClose) this.connect()
-      } catch (error) {
-        if (error?.response?.status === 401 || error?.response?.status === 403 || error?.response?.status === 404) {
-          this.terminal.write('\r\n\x1b[31m[Unable to reconnect terminal]\x1b[0m\r\n')
-          return
-        }
-        this.scheduleReconnect()
-      }
+      // A transport retry may only attach to the original live PTY.
+      if (!this.intentionalClose && !this.serverClosed) this.openSocket()
     }, reconnectDelay)
   }
 
@@ -223,10 +261,8 @@ export class TerminalWebSocket {
     this.intentionalClose = true
     this.clearReconnectTimer()
     this.stopHeartbeat()
-    if (this.inputDisposable) {
-      this.inputDisposable.dispose()
-      this.inputDisposable = null
-    }
+    for (const disposable of this.inputDisposables) disposable.dispose()
+    this.inputDisposables = []
     this.sendPacket(0x05, new Uint8Array(0))
     this.ws?.close()
     this.ws = null

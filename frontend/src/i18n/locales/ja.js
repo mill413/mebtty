@@ -59,11 +59,12 @@ export default {
     logout: 'ログアウト',
     welcome: 'ようこそ',
     welcomeSubtitle: '新しいターミナルを作成して始めましょう。',
+    resumeSubtitle: '上のタブを選ぶと、前のセッションを再開できます。',
     quickStart: 'クイックスタート',
     tipNew: 'タブバーの + ボタンまたは下のボタンをクリックしてターミナルを作成',
     tipSwitch: 'タブをクリックしてターミナルを切り替え',
     tipRename: 'タブをダブルクリックして名前を変更',
-    tipClose: 'タブを閉じるとセッションが自動で削除されます',
+    tipClose: 'タブを閉じると、すべての端末でそのセッションが終了します',
     tipFiles: 'フォルダアイコンをクリックしてファイルを閲覧',
     tipSettings: 'アバターをクリックして設定を開く'
   },

@@ -39,6 +39,7 @@ class TerminalSplitTest(unittest.IsolatedAsyncioTestCase):
 
         self.manager = RuntimeManager()
         self.enterContext(patch.object(self.manager, "_runtimes", {}))
+        self.enterContext(patch.object(self.manager, "_layouts", []))
         self.resolve = self.enterContext(patch.object(router, "resolve_local_user", return_value=self.user))
         self.runtime = Mock(spec=HostRuntime, is_alive=True, shell="/bin/sh")
         self.runtime.file_identity = TerminalFileIdentity(self.user, tuple(os.getgroups()))
@@ -58,6 +59,48 @@ class TerminalSplitTest(unittest.IsolatedAsyncioTestCase):
         for field in ("shell", "local_user", "local_password", "cwd", "user_id"):
             with self.assertRaises(ValidationError):
                 router.SessionSplit.model_validate({field: "override"})
+
+    async def test_live_sessions_match_the_owner_and_actual_pty_not_stored_status(self):
+        self.source.status = "detached"
+        for session_id, user_id in [
+            ("stale", self.owner.id), ("dead", self.owner.id), ("private", "someone-else"),
+        ]:
+            self.db.add(Session(id=session_id, user_id=user_id, status="running"))
+        await self.db.commit()
+        self.manager._runtimes["dead"] = Mock(spec=HostRuntime, is_alive=False)
+        self.manager._runtimes["private"] = Mock(spec=HostRuntime, is_alive=True)
+        with patch.object(self.manager, "create_runtime") as start:
+            result = await router.list_live_sessions(self.owner, self.db)
+            start.assert_not_awaited()
+        live = router.LiveSessions.model_validate(result)
+        self.assertEqual(live.user_id, self.owner.id)
+        self.assertEqual([s.id for s in live.sessions], ["source"])
+        self.assertEqual(live.sessions[0].cwd, "/tmp")
+        self.assertEqual(live.layouts, [])
+        self.assertEqual(len(await SessionService.list_user_sessions(self.db, self.owner.id)), 3)
+        self.manager._runtimes["private"].current_cwd.assert_not_called()
+
+    async def test_nested_splits_follow_the_account_and_collapse_when_panes_close(self):
+        for key in ("b", "c"):
+            self.db.add(Session(id=key, user_id=self.owner.id, status="running"))
+            self.manager._runtimes[key] = self.runtime
+        await self.db.commit()
+        self.manager.group_split("source", "b", "down")
+        self.manager.group_split("b", "c", "right")
+
+        async def layouts():
+            state = await router.list_live_sessions(self.owner, self.db)
+            return router.LiveSessions.model_validate(state).model_dump()["layouts"]
+
+        nested = {"direction": "right", "first": "b", "second": "c"}
+        self.assertEqual(await layouts(), [
+            {"direction": "down", "first": "source", "second": nested},
+        ])
+        await self.manager.destroy_runtime("source")
+        self.assertEqual(await layouts(), [nested])
+        await self.manager.destroy_runtime("b")
+        self.assertEqual(await layouts(), [])
+        self.assertEqual(self.manager._layouts, [])
 
     async def test_only_owner_can_split_an_existing_terminal(self):
         self.owner.id = "other-user"
@@ -117,6 +160,7 @@ class TerminalSplitTest(unittest.IsolatedAsyncioTestCase):
                 await self.split()
         child.stop.assert_awaited_once()
         self.assertEqual(set(await self.manager.get_all_runtimes()), {"source"})
+        self.assertEqual(self.manager._layouts, [])
 
     @unittest.skipIf(os.geteuid() == 0, "requires an unprivileged test account")
     async def test_independent_ptys_inherit_live_directory_and_login_permissions(self):

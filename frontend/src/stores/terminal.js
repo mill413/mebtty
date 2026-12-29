@@ -2,37 +2,7 @@ import { defineStore } from 'pinia'
 import api from '../services/api'
 import router from '../router'
 import { paneIds, removePane, splitPane } from '../utils/pane-layout.js'
-
-let tabIdCounter = 0
-
-function paneFromSession(data) {
-  return {
-    shell: data.shell || '/bin/bash',
-    cwd: data.cwd || '',
-    localUser: data.local_user || data.username || '',
-    username: data.username || '',
-    processName: data.process || '',
-    status: 'running',
-    connection: 'disconnected'
-  }
-}
-
-function terminalTab(data) {
-  return {
-    id: ++tabIdCounter,
-    title: data.title || `Session ${data.id}`,
-    iconOverride: null,
-    sessionId: data.id,
-    layout: data.id,
-    panes: { [data.id]: paneFromSession(data) },
-    // Preserve the tab API for the tab strip, file browser and plugins.
-    get shell() { return this.panes[this.sessionId].shell },
-    get cwd() { return this.panes[this.sessionId].cwd },
-    get username() { return this.panes[this.sessionId].username },
-    get processName() { return this.panes[this.sessionId].processName },
-    get status() { return this.panes[this.sessionId].status }
-  }
-}
+import { mergeLiveTabs, nextTabId, paneFromSession, terminalTab } from '../utils/live-tabs.js'
 
 function tabPath(tab) {
   return tab?.panes ? `/terminal/${tab.sessionId}` : '/terminal'
@@ -42,7 +12,8 @@ export const useTerminalStore = defineStore('terminal', {
   state: () => ({
     tabs: [],
     sessions: [],
-    activeTabId: null
+    activeTabId: null,
+    revision: 0
   }),
 
   getters: {
@@ -58,7 +29,9 @@ export const useTerminalStore = defineStore('terminal', {
         title: `${shell.split('/').pop()} session`,
         shell,
         local_user: localUser,
-        local_password: localPassword
+        local_password: localPassword,
+        split_from: split?.id,
+        direction: split?.direction
       })
       if (split) {
         await this.attachSplit(split, data)
@@ -70,7 +43,7 @@ export const useTerminalStore = defineStore('terminal', {
     },
 
     async splitSession(target) {
-      const { data } = await api.post(`/api/sessions/${target.id}/split`)
+      const { data } = await api.post(`/api/sessions/${target.id}/split`, { direction: target.direction })
       await this.attachSplit(target, data)
     },
 
@@ -81,6 +54,7 @@ export const useTerminalStore = defineStore('terminal', {
         await api.delete(`/api/sessions/${data.id}`)
         return
       }
+      this.revision++
       tab.panes[data.id] = paneFromSession(data)
       tab.layout = splitPane(tab.layout, id, data.id, direction)
       if (tab.sessionId === id) {
@@ -100,7 +74,7 @@ export const useTerminalStore = defineStore('terminal', {
     openSettingsTab() {
       if (!this.settingsTab) {
         this.tabs.push({
-          id: ++tabIdCounter, title: 'Settings', sessionId: '__settings__',
+          id: nextTabId(), title: 'Settings', sessionId: '__settings__',
           shell: '', status: '', type: 'settings'
         })
       }
@@ -155,6 +129,7 @@ export const useTerminalStore = defineStore('terminal', {
     },
 
     addTabForSession(sessionId, title, shell, cwd = '', username = '') {
+      this.revision++
       const existing = this.tabForSession(sessionId)
       if (existing) {
         this.focusPane(sessionId, false)
@@ -200,28 +175,28 @@ export const useTerminalStore = defineStore('terminal', {
       }
     },
 
-    async reconnectSession(sessionId, layout = null) {
-      const { data } = await api.post(`/api/sessions/${sessionId}/reconnect`)
-      // Reattach the other panes too, so the backend marks them running
-      // and prepares their PTYs before their WebSockets open.
-      const siblings = paneIds(layout).filter((id) =>
-        id !== data.id && this.sessions.some((s) => s.id === id) && !this.tabForSession(id))
-      const results = await Promise.allSettled(siblings.map((id) =>
-        api.post(`/api/sessions/${id}/reconnect`)))
-      const tab = this.addTabForSession(data.id, data.title, data.shell, data.cwd, data.username)
-      if (layout) {
-        for (const result of results) {
-          if (result.status !== 'fulfilled') continue
-          const session = result.value.data
-          tab.panes[session.id] = paneFromSession(session)
-        }
-        for (const id of paneIds(layout)) {
-          if (!Object.hasOwn(tab.panes, id)) layout = removePane(layout, id)
-        }
-        tab.layout = layout
+    syncLiveTabs(snapshot, savedLayout = null) {
+      const active = this.activeSession
+      this.tabs = mergeLiveTabs(snapshot, this.tabs, savedLayout, this.activeTabId)
+      this.sessions = snapshot.sessions
+      if (!this.activeTab) this.activeTabId = null
+      if (active && active !== this.activeSession && active === router.currentRoute.value.params.sessionId) {
+        router.replace(tabPath(this.activeTab))
       }
+    },
+
+    // Only an explicit reconnect request can start a replacement shell.
+    async reconnectSession(sessionId) {
+      const { data } = await api.post(`/api/sessions/${sessionId}/reconnect`)
+      const tab = this.addTabForSession(data.id, data.title, data.shell, data.cwd, data.username)
       router.push(tabPath(tab))
       return data
+    },
+
+    forgetSession(id) {
+      if (this.activeTab?.layout === id) this.activeTabId = null
+      this.removeSession(id)
+      if (router.currentRoute.value.params.sessionId === id) router.replace(tabPath(this.activeTab))
     },
 
     async deleteSession(sessionId) {
@@ -230,6 +205,11 @@ export const useTerminalStore = defineStore('terminal', {
       } catch (err) {
         if (err.response?.status !== 404) throw err
       }
+      this.removeSession(sessionId)
+    },
+
+    removeSession(sessionId) {
+      this.revision++
       // HomeView also deletes sessions without navigating away.
       const tab = this.tabForSession(sessionId)
       if (tab) {

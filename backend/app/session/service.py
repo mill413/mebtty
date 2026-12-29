@@ -53,12 +53,15 @@ class SessionService:
         return result.scalar_one_or_none()
 
     @staticmethod
-    async def list_user_sessions(db: AsyncSession, user_id: str) -> list:
-        result = await db.execute(
-            select(Session)
-            .where(Session.user_id == user_id)
-            .order_by(Session.created_at.desc())
-        )
+    async def list_user_sessions(
+        db: AsyncSession, user_id: str, session_ids: set[str] | None = None,
+    ) -> list[Session]:
+        query = select(Session).where(Session.user_id == user_id)
+        if session_ids is not None:
+            if not session_ids:
+                return []
+            query = query.where(Session.id.in_(session_ids))
+        result = await db.execute(query.order_by(Session.created_at.desc()))
         return list(result.scalars().all())
 
     @staticmethod

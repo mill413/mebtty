@@ -35,7 +35,7 @@ Deploy with a single script or Docker — and access your server from anywhere.
 - **Dynamic Shell Detection** — Automatically discovers available shells from `/etc/shells` and PATH, with brand SVG icons
 - **Interactive Programs** — vim, less, top, htop, and all TUI applications work flawlessly
 - **oh-my-zsh Compatibility** — Full support for themes, plugins, and autocompletion
-- **Session Persistence** — Disconnect and reconnect to running sessions without losing state; sessions survive server restarts
+- **Session Persistence** — Sign in on another device to see the same running terminal tabs and split panes.
 - **Custom Binary WebSocket Protocol** — Efficient, low-latency terminal I/O with heartbeat keep-alive
 - **xterm.js Powered** — 256-color support, 5000-line scrollback, search, clickable URLs, Unicode 11
 - **Touch Keyboard Bar** — Extra Esc, Tab, modifier, navigation, and paging keys for iPad and mobile terminals
@@ -48,6 +48,14 @@ Deploy with a single script or Docker — and access your server from anywhere.
 - **Customizable Tab Titles** — Template-based titles with `{shell}`, `{index}`, `{title}`, `{user}`, `{cwd}` variables
 - **Live Working Directory Titles** — `{cwd}` follows the active shell directory and displays compact names (`~` for home, last directory otherwise)
 - **Dynamic Browser Title** — Window title updates to reflect the active session
+
+### Continue on another device
+
+Sign in to the same MebTTY server with the same account. Your running tabs appear automatically. Select one to attach to the original shell, including its working directory and running programs. Each device keeps its own selected tab and divider sizes. The visible page checks for changes every eight seconds and when it regains focus.
+
+You can type from either device. Both see the same output, and the terminal size follows the device that last typed. A new connection can replay up to 256 KiB of recent output per pane, held in server memory.
+
+Closing the browser or signing out leaves your shells running. **Closing a MebTTY tab ends its sessions on every device.** A shell that exits or stops during a server restart is no longer available to resume.
 
 ### Split terminals
 
@@ -415,6 +423,11 @@ The terminal uses a custom binary protocol for efficiency:
 | `0x05`  | CLOSE     | Bidirectional   | Graceful close     |
 | `0x06`  | ERROR     | Server → Client | Error message      |
 | `0x07`  | CWD       | Server → Client | Current directory  |
+| `0x08`  | STATUS    | Server → Client | Directory, username and foreground process |
+| `0x09`  | REPLAY    | Server → Client | JSON byte range (`offset`, `end`) before the first OUTPUT |
+| `0x0a`  | TERMINAL_REPLY | Client → Server | Automatic response to a terminal query |
+
+On reconnect, pass the number of OUTPUT bytes already received in the `offset` query parameter. The server starts at the earliest retained byte when that offset is unavailable. Only the device controlling the terminal size answers live terminal queries. Clients suppress automatic replies during replay.
 
 ## API Reference
 
@@ -435,6 +448,7 @@ The terminal uses a custom binary protocol for efficiency:
 | Method | Endpoint                       | Description                      |
 | ------ | ------------------------------ | -------------------------------- |
 | GET    | `/api/sessions`                | List all sessions                |
+| GET    | `/api/sessions/live`           | List this account’s live terminals and split layouts |
 | POST   | `/api/sessions`                | Create a new terminal session    |
 | GET    | `/api/sessions/shells`         | List available shells            |
 | GET    | `/api/sessions/{id}`           | Get a specific session           |

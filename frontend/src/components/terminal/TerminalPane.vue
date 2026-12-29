@@ -237,13 +237,15 @@ async function initTerminal() {
   wsConnection = new TerminalWebSocket(props.sessionId, terminal, {
     onConnect: () => {
       emit('connection-change', 'connected')
-      wsConnection.sendResize(terminal.cols, terminal.rows)
+      if (terminalEl.value?.clientWidth && terminalEl.value.clientHeight) {
+        wsConnection.sendResize(terminal.cols, terminal.rows)
+      }
       // Repaint the preserved xterm buffer immediately after reconnecting.
       // The resize packet also asks the backend to notify full-screen TUI
       // applications so they redraw without waiting for keyboard input.
       terminal.refresh(0, terminal.rows - 1)
     },
-    onExit: () => emit('exit'),
+    onExit: (reason) => emit('exit', reason),
     onDisconnect: () => {
       emit('connection-change', 'disconnected')
     },

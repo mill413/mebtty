@@ -31,7 +31,12 @@ const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 const pluginRuntime = usePluginRuntime()
 
-const terminalTabs = computed(() => terminalStore.tabs.filter((tab) => tab.panes))
+// Restored tabs do not open a WebSocket or resize the remote PTY until selected.
+const hasTerminals = computed(() => terminalStore.tabs.some((tab) => tab.panes))
+const terminalTabs = computed(() => terminalStore.tabs.filter((tab) => tab.opened))
+watch(() => terminalStore.activeTab, (tab) => {
+  if (tab?.panes) tab.opened = true
+}, { immediate: true })
 const currentPane = computed(() => terminalStore.activeTab?.panes?.[terminalStore.activeSession])
 const splitting = ref(false)
 const splitTarget = ref(null)
@@ -61,15 +66,10 @@ function toggleZenMode() {
   }
 }
 
-onMounted(() => {
-  document.addEventListener('fullscreenchange', () => {
-    zenMode.value = !!document.fullscreenElement
-  })
-})
+function syncFullscreen() {
+  zenMode.value = !!document.fullscreenElement
+}
 
-onUnmounted(() => {
-  document.removeEventListener('fullscreenchange', () => {})
-})
 const showShellDialog = ref(false)
 const selectedShell = ref('')
 const localUsername = ref('')
@@ -124,6 +124,7 @@ const SUPPORTED_SHELLS = [
 const shells = ref([])
 
 onMounted(async () => {
+  document.addEventListener('fullscreenchange', syncFullscreen)
   if (!authStore.user) {
     await authStore.fetchUser()
   }
@@ -138,7 +139,13 @@ onMounted(async () => {
     console.error('Failed to load plugins:', err)
   }
 
-  await terminalStore.fetchSessions()
+  if (disposed || !authStore.user) return
+  await refreshSessions()
+  if (disposed) return
+  refreshTimer = setInterval(refreshIfVisible, 8000)
+  document.addEventListener('visibilitychange', refreshIfVisible)
+  window.addEventListener('focus', refreshIfVisible)
+  window.addEventListener('online', refreshIfVisible)
 
   // Fetch available shells from backend, filter to supported ones
   try {
@@ -157,12 +164,8 @@ onMounted(async () => {
     selectedShell.value = '/bin/sh'
   }
 
-  // Close user menu on outside click
-  document.addEventListener('click', () => {
-    showUserMenu.value = false
-  })
-
-  await openRouteSession(route.params.sessionId)
+  if (disposed) return
+  document.addEventListener('click', closeUserMenu)
 
   // Auto-open file browser if query param is set
   if (route.query.files === '1') {
@@ -211,27 +214,71 @@ watch(() => terminalStore.activeTab?.layout, (layout) => {
   }
 }, { deep: true })
 
-async function openRouteSession(id) {
-  if (!id) return
-  if (terminalStore.tabForSession(id)) {
-    terminalStore.focusPane(id, false)
-    return
-  }
-  let layout = null
+let disposed = false
+let refreshing = false
+let refreshTimer
+
+function closeUserMenu() {
+  showUserMenu.value = false
+}
+
+function refreshIfVisible() {
+  if (!document.hidden) refreshSessions()
+}
+
+async function refreshSessions() {
+  const user = authStore.user
+  const revision = terminalStore.revision
+  if (!user || disposed || refreshing || creating.value || splitting.value || closing.size) return
+  refreshing = true
   try {
-    layout = readPaneLayout(sessionStorage.getItem(layoutKey()), id)
-  } catch {
-    // Reconnect just the URL session when storage is disabled.
-  }
-  try {
-    await terminalStore.reconnectSession(id, layout)
+    const { data } = await api.get('/api/sessions/live')
+    // Discard stale responses after login changes or a local tab mutation.
+    if (disposed || user !== authStore.user || revision !== terminalStore.revision ||
+        creating.value || splitting.value || closing.size) return
+    if (!data?.user_id || !Array.isArray(data.sessions) || !Array.isArray(data.layouts)) return
+    if (data.user_id !== user.id) {
+      window.location.reload()
+      return
+    }
+    const id = route.params.sessionId
+    const needsFocus = id && !terminalStore.tabForSession(id)
+    let saved = null
+    if (needsFocus) {
+      try {
+        saved = readPaneLayout(sessionStorage.getItem(layoutKey()), id)
+      } catch {
+        // Storage may be disabled. The server still knows the split topology.
+      }
+    }
+    terminalStore.syncLiveTabs(data, saved)
+    if (needsFocus) {
+      if (terminalStore.tabForSession(id)) terminalStore.focusPane(id, false)
+      else router.replace('/terminal')
+    }
   } catch (err) {
-    if ([403, 404].includes(err.response?.status)) goHome()
-    else terminalStore.addTabForSession(id, `Session ${id}`)
+    // A failed request is not an empty list. Keep active terminals connected.
+    console.warn('Failed to refresh live terminals:', err)
+  } finally {
+    refreshing = false
   }
 }
 
-watch(() => route.params.sessionId, openRouteSession)
+watch(() => route.params.sessionId, (id) => {
+  if (!id) return
+  if (terminalStore.tabForSession(id)) terminalStore.focusPane(id, false)
+  else refreshSessions()
+})
+
+onUnmounted(() => {
+  disposed = true
+  clearInterval(refreshTimer)
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+  document.removeEventListener('click', closeUserMenu)
+  document.removeEventListener('visibilitychange', refreshIfVisible)
+  window.removeEventListener('focus', refreshIfVisible)
+  window.removeEventListener('online', refreshIfVisible)
+})
 
 function handleNewTerminal() {
   splitTarget.value = null
@@ -300,6 +347,12 @@ async function handlePaneClose(id) {
   } finally {
     closing.delete(id)
   }
+}
+
+function handlePaneExit(id) {
+  // An explicit local close selects the next tab after DELETE succeeds.
+  // A remote close must not redirect keystrokes into an unrelated shell.
+  if (!closing.has(id)) terminalStore.forgetSession(id)
 }
 
 function handleTabRename(tabId, title) {
@@ -398,7 +451,6 @@ function goHome() {
 }
 
 function logout() {
-  terminalStore.$reset()
   authStore.logout()
   router.push('/login')
 }
@@ -568,6 +620,7 @@ function logout() {
           :tab="tab"
           @split="handleSplit"
           @close="handlePaneClose"
+          @exit="handlePaneExit"
         />
         <button v-if="splitError" role="alert" class="pane-error dialog-error" @click="splitError = ''">
           {{ splitError }} ×
@@ -579,7 +632,7 @@ function logout() {
               <img src="/logo.svg" alt="MebTTY" />
             </div>
             <h1>{{ t('terminal.welcome') }}, <span class="accent">{{ authStore.username }}</span></h1>
-            <p class="text-subtext">{{ t('terminal.welcomeSubtitle') }}</p>
+            <p class="text-subtext">{{ t(hasTerminals ? 'terminal.resumeSubtitle' : 'terminal.welcomeSubtitle') }}</p>
             <button class="btn-new-terminal" @click="handleNewTerminal">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="12" y1="5" x2="12" y2="19" />

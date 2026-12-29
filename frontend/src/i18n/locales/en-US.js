@@ -59,11 +59,12 @@ export default {
     logout: 'Logout',
     welcome: 'Welcome',
     welcomeSubtitle: 'Get started by creating a new terminal session.',
+    resumeSubtitle: 'Select a tab above to continue your session.',
     quickStart: 'Quick Start',
     tipNew: 'Click the + button or the button below to create a terminal',
     tipSwitch: 'Click a tab to switch between terminals',
     tipRename: 'Double-click a tab to rename it',
-    tipClose: 'Close a tab to delete the session',
+    tipClose: 'Closing a terminal tab ends its session on all devices',
     tipFiles: 'Click the folder icon to browse files',
     tipSettings: 'Click your avatar for settings'
   },

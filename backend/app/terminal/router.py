@@ -14,5 +14,6 @@ async def terminal_websocket(
     websocket: WebSocket,
     session_id: str,
     ticket: str | None = Query(None),
+    offset: int = Query(0, ge=0),
 ):
-    await websocket_endpoint(websocket, session_id, ticket)
+    await websocket_endpoint(websocket, session_id, ticket, offset)
