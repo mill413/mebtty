@@ -86,6 +86,26 @@ async def _update_connection_status(runtime: Runtime, session_id: str) -> None:
             logger.warning("Failed to mark session '%s' %s", session_id, status, exc_info=True)
 
 
+async def _close_exited_pane(runtime: Runtime, session_id: str) -> None:
+    # A split pane closes on shell exit. Do this once on the server before
+    # notifying any viewers, while standalone tabs keep their stopped history.
+    manager = RuntimeManager()
+    async with runtime.connection_lock:
+        if (
+            await manager.get_runtime(session_id) is not runtime
+            or not manager.is_split_pane(session_id)
+        ):
+            return
+        try:
+            async with async_session_factory() as db:
+                await SessionService.delete_session(db, session_id)
+        except Exception:
+            logger.exception("Failed to remove exited split pane '%s'", session_id)
+            return
+        if await manager.get_runtime(session_id) is runtime:
+            await manager.destroy_runtime(session_id)
+
+
 async def websocket_endpoint(
     websocket: WebSocket, session_id: str, ticket: str | None, offset: int = 0,
 ) -> None:
@@ -133,6 +153,7 @@ async def websocket_endpoint(
 
         # Terminal exit and explicit deletion are final for every client.
         if writer_task not in done and not runtime.is_alive:
+            await _close_exited_pane(runtime, session_id)
             deleted = await manager.get_runtime(session_id) is not runtime
             await websocket.send_bytes(encode_packet(OPCODE_CLOSE, b"deleted" if deleted else b""))
             await websocket.close()

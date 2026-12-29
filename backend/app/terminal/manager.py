@@ -134,6 +134,14 @@ class RuntimeManager:
                 return
         self._layouts.append(pair)
 
+    def is_split_pane(self, session_id: str) -> bool:
+        def contains(node: Split | str) -> bool:
+            if isinstance(node, str):
+                return node == session_id
+            return contains(node.first) or contains(node.second)
+
+        return any(contains(layout) for layout in self._layouts)
+
     def split_layouts(self, session_ids: set[str]) -> list[Split]:
         result = []
         for layout in self._layouts:

@@ -179,6 +179,29 @@ class TerminalMultiDeviceTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(phone_task, 3)
         await check_size(desktop, (105, 35))
 
+    async def test_split_exit_deletes_only_the_exited_pane_before_notifying_clients(self):
+        parent = await self.manager.create_runtime("parent", "/bin/sh", 80, 24)
+        self.addAsyncCleanup(self.manager.destroy_runtime, "parent")
+        async with self.factory() as db:
+            db.add(Session(id="parent", user_id="owner", status="running"))
+            await db.commit()
+        self.manager.group_split("parent", "test", "down")
+        first, second = await self.connect(7), await self.connect(7)
+        with patch.object(
+            ws.SessionService, "delete_session", wraps=ws.SessionService.delete_session,
+        ) as delete:
+            first[0].send(ws.OPCODE_INPUT, b"exit\n")
+            for socket, task, _ in (first, second):
+                self.assertEqual(await socket.receive(), (ws.OPCODE_CLOSE, b"deleted"))
+                async with self.factory() as db:
+                    self.assertIsNone(await db.get(Session, "test"))
+                    self.assertIsNotNone(await db.get(Session, "parent"))
+                await asyncio.wait_for(task, 3)
+            delete.assert_awaited_once()
+        self.assertTrue(parent.is_alive)
+        self.assertIsNone(await self.manager.get_runtime("test"))
+        self.assertEqual(self.manager._layouts, [])
+
     async def test_explicit_delete_closes_all_devices(self):
         connections = [await self.connect(7), await self.connect(7)]
         await self.manager.destroy_runtime("test")
