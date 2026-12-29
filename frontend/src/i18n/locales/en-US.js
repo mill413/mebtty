@@ -29,8 +29,6 @@ export default {
     logout: 'Logout',
     newSession: 'New Terminal Session',
     shell: 'Shell',
-    defaultShell: 'Default',
-    defaultShellHint: 'Use the local account’s login shell',
     localUsername: 'Local Username',
     localUsernamePlaceholder: 'Local system user',
     localPassword: 'Local Password',

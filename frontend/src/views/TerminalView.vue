@@ -2,6 +2,7 @@
 import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTerminalStore } from '../stores/terminal'
+import { useShellOptions } from '../composables/useShellOptions'
 import { useAuthStore } from '../stores/auth'
 import { useSettingsStore } from '../stores/settings'
 import TerminalTabs from '../components/terminal/TerminalTabs.vue'
@@ -12,12 +13,6 @@ import { useI18n } from 'vue-i18n'
 import api from '../services/api'
 import { usePluginRuntime } from '../plugins/registry'
 import { isLocalFileProvider } from '../plugins/file-providers'
-
-import bashIcon from '../assets/shell-icons/gnubash.svg'
-import zshIcon from '../assets/shell-icons/zsh.svg'
-import fishIcon from '../assets/shell-icons/fishshell.svg'
-import nuIcon from '../assets/shell-icons/nushell.svg'
-import terminalIcon from '../assets/shell-icons/terminal.svg'
 
 const { t } = useI18n()
 const SettingsView = defineAsyncComponent(() => import('./SettingsView.vue'))
@@ -71,8 +66,8 @@ function syncFullscreen() {
 }
 
 const showShellDialog = ref(false)
-const selectedShell = ref('')
 const localUsername = ref('')
+const { shells, selectedShell, activeShell } = useShellOptions(showShellDialog, localUsername)
 const localPassword = ref('')
 const createError = ref('')
 const creating = ref(false)
@@ -108,34 +103,6 @@ const activePluginPanel = computed(() => {
   }) || null
 })
 
-// Supported shells with icons — only these are shown if available on the system
-const SUPPORTED_SHELLS = [
-  { name: 'bash', icon: bashIcon, label: 'Bash' },
-  { name: 'zsh', icon: zshIcon, label: 'Zsh' },
-  { name: 'fish', icon: fishIcon, label: 'Fish' },
-  { name: 'nu', icon: nuIcon, label: 'Nushell' },
-  { name: 'sh', icon: terminalIcon, label: 'SH' },
-  { name: 'dash', icon: terminalIcon, label: 'Dash' },
-  { name: 'ksh', icon: terminalIcon, label: 'Ksh' },
-  { name: 'csh', icon: terminalIcon, label: 'Csh' },
-  { name: 'tcsh', icon: terminalIcon, label: 'Tcsh' }
-]
-
-const availableShells = ref([])
-const shells = computed(() => {
-  // Resolve the empty selection only after authenticating the local account.
-  const options = [{ value: '', label: t('home.defaultShell'), icon: terminalIcon }]
-  const inherited = splitTarget.value?.shell
-  if (inherited && !availableShells.value.some((shell) => shell.value === inherited)) {
-    // A login shell can live outside the discovered paths, including /usr/bin aliases.
-    const name = inherited.split('/').pop()
-    const known = SUPPORTED_SHELLS.find((shell) => shell.name === name)
-    options.push({ value: inherited, label: known?.label || name, icon: known?.icon || terminalIcon })
-    return options.concat(availableShells.value.filter((shell) => shell.name !== name))
-  }
-  return options.concat(availableShells.value)
-})
-
 onMounted(async () => {
   document.addEventListener('fullscreenchange', syncFullscreen)
   if (!authStore.user) {
@@ -160,20 +127,6 @@ onMounted(async () => {
   window.addEventListener('focus', refreshIfVisible)
   window.addEventListener('online', refreshIfVisible)
 
-  // Fetch available shells from backend, filter to supported ones
-  try {
-    const { data } = await api.get('/api/sessions/shells')
-    const availableNames = new Set(data.map((s) => s.name))
-    availableShells.value = SUPPORTED_SHELLS.filter((s) => availableNames.has(s.name)).map((s) => ({
-      value: data.find((d) => d.name === s.name).path,
-      ...s
-    }))
-  } catch {
-    // Fallback if API fails
-    availableShells.value = [{ name: 'sh', value: '/bin/sh', icon: terminalIcon, label: 'SH' }]
-  }
-
-  if (disposed) return
   document.addEventListener('click', closeUserMenu)
 
   // Auto-open file browser if query param is set
@@ -313,7 +266,7 @@ async function handleSplit(direction) {
     await terminalStore.splitSession({ id, direction })
   } catch (err) {
     if (err.response?.status === 409 && terminalStore.activeSession === id) {
-      splitTarget.value = { id, direction, shell: pane.shell }
+      splitTarget.value = { id, direction }
       selectedShell.value = pane.shell
       localUsername.value = pane.localUser
       localPassword.value = ''
@@ -765,9 +718,9 @@ function logout() {
                 v-for="shell in shells"
                 :key="shell.value"
                 class="shell-option"
-                :aria-pressed="selectedShell === shell.value"
-                :title="shell.value || t('home.defaultShellHint')"
-                :class="{ active: selectedShell === shell.value }"
+                :aria-pressed="activeShell === shell.value"
+                :title="shell.value"
+                :class="{ active: activeShell === shell.value }"
                 @click="selectedShell = shell.value"
               >
                 <img class="shell-icon" :src="shell.icon" alt="" />

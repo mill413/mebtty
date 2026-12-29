@@ -1,5 +1,3 @@
-import os
-import pwd
 from pathlib import Path
 
 import aiofiles
@@ -25,18 +23,10 @@ from app.auth.service import (
 from app.config import settings as app_settings
 from app.database import get_db
 from app.models import User
+from app.session.service import SessionService
 from app.schemas import PasswordChange, TokenResponse, UserCreate, UserResponse
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
-
-
-def detect_login_shell() -> str:
-    """Detect the current user's login shell."""
-    try:
-        shell = pwd.getpwuid(os.getuid()).pw_shell
-        return shell if shell else "/bin/bash"
-    except Exception:
-        return os.environ.get("SHELL", "/bin/bash")
 
 
 @router.get("/has-users")
@@ -160,10 +150,8 @@ async def refresh(body: dict, db: AsyncSession = Depends(get_db)):
 
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    if current_user.login_shell is None:
-        current_user.login_shell = detect_login_shell()
-        await db.commit()
-        await db.refresh(current_user)
+    # Historical login_shell values came from the service process's UID.
+    current_user.login_shell = await SessionService.login_shell(db, current_user)
     return current_user
 
 

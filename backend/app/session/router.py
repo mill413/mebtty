@@ -292,86 +292,53 @@ async def split_session(
 
 @router.get("/shells")
 async def list_available_shells(
+    local_user: str | None = None,
     current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Return list of shells available on the system."""
-
-    SHELL_LABELS = {
-        "bash": ("Bash", "$"),
-        "zsh": ("Zsh", "%"),
-        "fish": ("Fish", ">"),
-        "sh": ("SH", "$"),
-        "dash": ("Dash", "$"),
-        "ksh": ("Ksh", "$"),
-        "csh": ("Csh", "%"),
-        "tcsh": ("Tcsh", "%"),
-        "nu": ("Nushell", ">"),
+    """Put the selected local account's executable login shell first."""
+    login_shell = await SessionService.login_shell(db, current_user, local_user)
+    labels = {
+        "bash": "Bash", "zsh": "Zsh", "fish": "Fish", "nu": "Nushell",
+        "sh": "SH", "dash": "Dash", "ksh": "Ksh", "csh": "Csh", "tcsh": "Tcsh",
     }
-
-    # Shells that are not useful as interactive terminals
-    NON_INTERACTIVE = {
-        "rbash", "rshell", "false", "true", "nologin",
+    excluded = {
+        "rbash", "rshell", "false", "true", "nologin", "sync", "shutdown", "halt",
         "git-shell", "systemd-home-fallback-shell",
     }
-
-    # Preferred ordering for common shells
-    PREFERENCE = ["bash", "zsh", "fish", "nu", "sh", "dash", "ksh", "csh", "tcsh"]
-
-    # Read /etc/shells for the system's registered shells
-    system_shells = set()
+    paths = set()
     try:
-        with open("/etc/shells", "r") as f:
+        with open("/etc/shells") as f:
             for line in f:
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    system_shells.add(line)
+                path = line.strip()
+                if path and not path.startswith("#"):
+                    paths.add(path)
     except OSError:
         pass
+    for name in labels:
+        if path := shutil.which(name):
+            paths.add(path)
 
-    # Also check common shell paths via PATH
-    for name in SHELL_LABELS:
-        path = shutil.which(name)
-        if path:
-            system_shells.add(path)
-
-    # Build the result list
-    shells = []
-    seen = set()
-    for shell_path in sorted(system_shells):
-        if shell_path in seen:
+    # Prefer the exact passwd path over an alias with the same basename.
+    by_name = {}
+    for path in [login_shell, *sorted(paths)]:
+        if not path:
             continue
-        # Verify the shell actually exists and is executable
-        if not os.path.isfile(shell_path) or not os.access(shell_path, os.X_OK):
+        name = os.path.basename(path)
+        if name in by_name or name in excluded:
             continue
-
-        name = os.path.basename(shell_path)
-        if name in seen or name in NON_INTERACTIVE:
+        if not os.path.isfile(path) or not os.access(path, os.X_OK):
             continue
-        seen.add(name)
-        seen.add(shell_path)
+        by_name[name] = {
+            "path": path, "name": name, "label": labels.get(name, name.capitalize()),
+            "is_default": path == login_shell,
+        }
 
-        label, _ = SHELL_LABELS.get(name, (name.capitalize(), "$"))
-        shells.append({"path": shell_path, "name": name, "label": label})
-
-    # Sort by preference (common interactive shells first)
-    def sort_key(s):
-        try:
-            return PREFERENCE.index(s["name"])
-        except ValueError:
-            return len(PREFERENCE)
-
-    shells.sort(key=sort_key)
-
-    # Ensure at least the user's default shell is listed
-    default_shell = os.environ.get("SHELL", "/bin/sh")
-    if not any(s["path"] == default_shell for s in shells):
-        if os.path.isfile(default_shell) and os.access(default_shell, os.X_OK):
-            name = os.path.basename(default_shell)
-            if name not in NON_INTERACTIVE:
-                label, _ = SHELL_LABELS.get(name, (name.capitalize(), "$"))
-                shells.insert(0, {"path": default_shell, "name": name, "label": label})
-
-    return shells
+    order = {name: index for index, name in enumerate(labels)}
+    return sorted(
+        by_name.values(),
+        key=lambda shell: (not shell["is_default"], order.get(shell["name"], len(order))),
+    )
 
 
 @router.get("/{session_id}", response_model=SessionResponse)

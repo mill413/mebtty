@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '../stores/auth'
 import { useTerminalStore } from '../stores/terminal'
+import { useShellOptions } from '../composables/useShellOptions'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -11,20 +12,12 @@ const authStore = useAuthStore()
 const terminalStore = useTerminalStore()
 
 const showShellDialog = ref(false)
-const selectedShell = ref('')
 const localUsername = ref('')
+const { shells, selectedShell, activeShell } = useShellOptions(showShellDialog, localUsername)
 const localPassword = ref('')
 const createError = ref('')
 const creating = ref(false)
 const showUserMenu = ref(false)
-
-const shells = computed(() => [
-  { value: '', label: t('home.defaultShell'), icon: '⌨' },
-  { value: '/bin/bash', label: 'Bash', icon: '⚡' },
-  { value: '/bin/zsh', label: 'Zsh', icon: '🔷' },
-  { value: '/usr/bin/fish', label: 'Fish', icon: '🐟' },
-  { value: '/bin/sh', label: 'SH', icon: '📟' }
-])
 
 const runningSessions = computed(() =>
   terminalStore.sessions.filter((s) => s.status === 'running')
@@ -297,12 +290,12 @@ function formatDate(dateStr) {
                 v-for="shell in shells"
                 :key="shell.value"
                 class="shell-option"
-                :aria-pressed="selectedShell === shell.value"
-                :title="shell.value || t('home.defaultShellHint')"
-                :class="{ active: selectedShell === shell.value }"
+                :aria-pressed="activeShell === shell.value"
+                :title="shell.value"
+                :class="{ active: activeShell === shell.value }"
                 @click="selectedShell = shell.value"
               >
-                <span class="shell-icon">{{ shell.icon }}</span>
+                <img class="shell-icon" :src="shell.icon" alt="" />
                 <span>{{ shell.label }}</span>
               </button>
             </div>
@@ -670,7 +663,8 @@ function formatDate(dateStr) {
 }
 
 .shell-icon {
-  font-size: 20px;
+  width: 20px;
+  height: 20px;
 }
 
 .dialog-actions {

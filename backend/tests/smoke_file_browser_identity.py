@@ -301,12 +301,18 @@ def run_browser(base, bounded, files):
             page.locator(".btn-new-terminal").click()
             dialog = page.locator(".dialog-card")
             first_shell = dialog.locator(".shell-option").first
-            expect(first_shell).to_have_text("Default")
+            login_label = "Zsh" if LOGIN_SHELL.endswith("/zsh") else "SH"
+            dialog.locator('input[autocomplete="username"]').fill(ACCOUNT)
+            expect(first_shell).to_have_text(login_label)
+            expect(first_shell).to_have_attribute("title", LOGIN_SHELL)
             expect(first_shell).to_have_attribute("aria-pressed", "true")
+            expect(dialog.get_by_role("button", name=login_label, exact=True)).to_have_count(1)
+            expect(dialog.get_by_role("button", name="Default", exact=True)).to_have_count(0)
             dialog.get_by_role("button", name="Bash", exact=True).click()
             expect(first_shell).to_have_attribute("aria-pressed", "false")
             dialog.get_by_role("button", name="Cancel").click()
             page.locator(".btn-new-terminal").click()
+            expect(first_shell).to_have_text(login_label)
             expect(first_shell).to_have_attribute("aria-pressed", "true")
             check_status(owner.request.post("/api/sessions", headers=owner_headers, data={
                 "title": "Rejected fixture login", "local_user": ACCOUNT,
@@ -321,7 +327,7 @@ def run_browser(base, bounded, files):
             assert session["status"] == "running", session["status"]
             assert session["shell"] == LOGIN_SHELL
             assert session["title"] == f"{Path(LOGIN_SHELL).name} session"
-            print(f"PASS: default option resolved the local login shell {LOGIN_SHELL}")
+            print(f"PASS: first option selected the local login shell {LOGIN_SHELL}")
             print("PASS: real pam_unix rejected the wrong password and opened a PTY")
 
             # The shell runs a harmless command through the actual terminal WebSocket.

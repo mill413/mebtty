@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, mock_open, patch
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -59,6 +59,46 @@ class TerminalSplitTest(unittest.IsolatedAsyncioTestCase):
         for field in ("shell", "local_user", "local_password", "cwd", "user_id"):
             with self.assertRaises(ValidationError):
                 router.SessionSplit.model_validate({field: "override"})
+
+    async def test_shell_order_uses_current_account_and_keeps_exact_login_path(self):
+        self.owner.username = "web-user"
+        self.owner.login_shell = "/bin/bash"
+        self.source.shell = "/bin/bash"  # Previous manual selection.
+        self.db.add(Session(id="other", user_id="other", local_user="other", status="running"))
+        await self.db.commit()
+        account_shells = {
+            self.user.username: "/usr/bin/zsh",
+            "web-user": "/bin/sh",
+            "custom": "/opt/custom-shell",
+        }
+
+        def lookup(name):
+            if name not in account_shells:
+                raise ValueError("Unavailable")
+            return replace(self.user, username=name, shell=account_shells[name])
+
+        with (
+            patch("app.session.service.resolve_local_user", side_effect=lookup),
+            patch.object(router, "open", mock_open(read_data="/bin/bash\n/bin/zsh\n/bin/sh\n")),
+            patch.object(router.shutil, "which", return_value=None),
+            patch.object(router.os.path, "isfile", return_value=True),
+            patch.object(router.os, "access", return_value=True),
+        ):
+            shells = await router.list_available_shells(current_user=self.owner, db=self.db)
+            self.assertEqual([s["path"] for s in shells], ["/usr/bin/zsh", "/bin/bash", "/bin/sh"])
+            self.assertEqual([s["is_default"] for s in shells], [True, False, False])
+
+            custom = await router.list_available_shells("custom", self.owner, self.db)
+            self.assertEqual(custom[0]["path"], "/opt/custom-shell")
+            self.assertTrue(custom[0]["is_default"])
+
+            unknown = await router.list_available_shells("missing", self.owner, self.db)
+            self.assertFalse(any(s["is_default"] for s in unknown))
+
+            await self.db.delete(self.source)
+            await self.db.commit()
+            fresh = await router.list_available_shells(current_user=self.owner, db=self.db)
+            self.assertEqual(fresh[0]["path"], "/bin/sh")
 
     async def test_new_terminal_defaults_to_authenticated_local_shell_and_allows_override(self):
         self.owner.login_shell = "/bin/bash"

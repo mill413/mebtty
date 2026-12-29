@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -5,12 +6,41 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Session
+from app.local_users import resolve_local_user
+from app.models import Session, User
 
 logger = logging.getLogger(__name__)
 
 
 class SessionService:
+    @staticmethod
+    async def login_shell(db: AsyncSession, user: User, local_user: str | None = None) -> str | None:
+        """Look up the local login shell, independent of any manual shell override."""
+        if local_user:
+            names = [local_user]
+        else:
+            recent = await db.scalar(
+                select(Session.local_user)
+                .where(
+                    Session.user_id == user.id,
+                    Session.local_user.is_not(None),
+                    Session.status.in_(("running", "detached", "stopped")),
+                )
+                .order_by(Session.created_at.desc())
+                .limit(1)
+            )
+            names = [recent, user.username]
+
+        for name in names:
+            if not name:
+                continue
+            try:
+                return (await asyncio.to_thread(resolve_local_user, name)).shell
+            except (ValueError, OSError):
+                # No eligible local account yet. Keep the ordinary shell list.
+                continue
+        return None
+
     @staticmethod
     async def create_session(
         db: AsyncSession,
